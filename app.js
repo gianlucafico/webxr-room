@@ -653,40 +653,47 @@ function flashSaveButton(label, bg = "#16a34a", border = "#86efac", durationMs =
   }, durationMs);
 }
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const _tmpVecA = new THREE.Vector3();
+const _tmpQuatA = new THREE.Quaternion();
+const _tmpQuatInv = new THREE.Quaternion();
+const _tmpFwd = new THREE.Vector3();
+
+let cachedLayoutData = null;
+
+function readSavedLayout() {
+  if (cachedLayoutData) return cachedLayoutData;
+  try {
+    cachedLayoutData = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+  } catch (_) {
+    cachedLayoutData = {};
+  }
+  return cachedLayoutData;
+}
+
 function toAnchorRel(posArr, rotY, aFrame = lastAnchorFrame) {
   if (!aFrame) return null;
-  const dx = posArr[0] - aFrame.pos[0];
-  const dy = posArr[1] - aFrame.pos[1];
-  const dz = posArr[2] - aFrame.pos[2];
-  const c = Math.cos(-aFrame.yaw);
-  const s = Math.sin(-aFrame.yaw);
+  _tmpQuatInv.copy(aFrame.quat).invert();
+  _tmpVecA.set(posArr[0] - aFrame.pos.x, posArr[1] - aFrame.pos.y, posArr[2] - aFrame.pos.z);
+  _tmpVecA.applyQuaternion(_tmpQuatInv);
   return {
-    pos: [dx * c + dz * s, dy, -dx * s + dz * c],
+    pos: [_tmpVecA.x, _tmpVecA.y, _tmpVecA.z],
     rotY: rotY - aFrame.yaw,
   };
 }
 
 function fromAnchorRel(rel, aFrame = lastAnchorFrame) {
   if (!aFrame || !rel || !Array.isArray(rel.pos)) return null;
-  const [rx, ry, rz] = rel.pos;
-  const c = Math.cos(aFrame.yaw);
-  const s = Math.sin(aFrame.yaw);
+  _tmpVecA.set(rel.pos[0], rel.pos[1], rel.pos[2]).applyQuaternion(aFrame.quat).add(aFrame.pos);
   return {
-    pos: [aFrame.pos[0] + rx * c + rz * s, aFrame.pos[1] + ry, aFrame.pos[2] - rx * s + rz * c],
+    pos: [_tmpVecA.x, _tmpVecA.y, _tmpVecA.z],
     rotY: (rel.rotY || 0) + aFrame.yaw,
   };
 }
 
-function readSavedLayout() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-  } catch (_) {
-    return {};
-  }
-}
-
 let serverSyncTimer = null;
 function persistLayoutData(data) {
+  cachedLayoutData = data;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch (_) {}
@@ -905,6 +912,7 @@ async function resetLayout() {
   }
   lastAnchorFrame = null;
   restoredKeys.clear();
+  cachedLayoutData = {};
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
   fetch("./api/layout", {
     method: "POST",
@@ -1860,6 +1868,7 @@ async function boot() {
           anchors: { ...(serverData.anchors || {}), ...(localData.anchors || {}) },
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        cachedLayoutData = merged;
       }
     }
   } catch (_) {}
@@ -1885,26 +1894,35 @@ const clock = new THREE.Clock();
 function extractAnchorFrame(anchorPose) {
   const p = anchorPose.transform.position;
   const o = anchorPose.transform.orientation;
-  tempQuat.set(o.x, o.y, o.z, o.w);
-  tempEuler.setFromQuaternion(tempQuat, "YXZ");
-  return { pos: [p.x, p.y, p.z], yaw: tempEuler.y };
+  _tmpQuatA.set(o.x, o.y, o.z, o.w);
+  // Estrae lo Yaw orizzontale puro proiettando +Z sul piano XZ (zero gimbal lock / zero errori di segno!)
+  _tmpFwd.set(0, 0, 1).applyQuaternion(_tmpQuatA);
+  _tmpFwd.y = 0;
+  const yaw = _tmpFwd.lengthSq() > 1e-6 ? Math.atan2(_tmpFwd.x, _tmpFwd.z) : 0;
+  const quat = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, yaw);
+  return { pos: new THREE.Vector3(p.x, p.y, p.z), yaw, quat };
 }
 
 function applyAllAnchorRelObjects(aFrame) {
   const data = readSavedLayout();
-  let newlyRestored = 0;
+  let activeCount = 0;
+  let newlyRestored = false;
 
   const applyOne = (key, entryData) => {
-    if (!entryData || !entryData.anchorRel || restoredKeys.has(key)) return;
+    if (!entryData || !entryData.anchorRel) return;
+    // Non sovrascrivere mentre l'utente sta afferrando/spostando quell'oggetto o abbracciando il koala!
     if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key) || (key === "koala" && koalaHugMode !== "none")) return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromAnchorRel(entryData.anchorRel, aFrame);
     if (world) {
-      grp.position.fromArray(world.pos);
+      grp.position.set(world.pos[0], world.pos[1], world.pos[2]);
       grp.rotation.y = world.rotY;
-      restoredKeys.add(key);
-      newlyRestored++;
+      activeCount++;
+      if (!restoredKeys.has(key)) {
+        restoredKeys.add(key);
+        newlyRestored = true;
+      }
     }
   };
 
@@ -1915,8 +1933,8 @@ function applyAllAnchorRelObjects(aFrame) {
   if (data.assets) {
     for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
   }
-  if (newlyRestored > 0) {
-    setStatus(`✅ Stanza agganciata! (${restoredKeys.size} ogg.)`, "#86efac");
+  if (newlyRestored && activeCount > 0) {
+    setStatus(`🔒 Stanza ancorata! (${activeCount} ogg. bloccati)`, "#4ade80");
   }
 }
 
@@ -1992,10 +2010,14 @@ function handleAnchors(frame) {
       return;
     }
     anchorBusy = true;
-    const rf = getRoomFrame();
-    const aPos = rf ? { x: rf.origin.x, y: rf.origin.y, z: rf.origin.z, w: 1 } : { x: 0, y: 0, z: 0, w: 1 };
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rf ? rf.yaw : 0, 0));
-    const xform = new XRRigidTransform(aPos, { x: q.x, y: q.y, z: q.z, w: q.w });
+    // Crea l'ancora radice vicina all'utente sul pavimento (y=0) con orientamento identità
+    // (best practice Meta Quest WebXR per massima stabilità e persistenza)
+    const xrCam = renderer.xr.getCamera(camera);
+    xrCam.getWorldPosition(_tmpVecA);
+    const xform = new XRRigidTransform(
+      { x: _tmpVecA.x, y: 0, z: _tmpVecA.z, w: 1 },
+      { x: 0, y: 0, z: 0, w: 1 }
+    );
 
     // Avvia createAnchor sincronamente dentro il frame attivo!
     frame.createAnchor(xform, refSpace)
