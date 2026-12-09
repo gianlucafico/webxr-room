@@ -259,7 +259,7 @@ renderer.setClearColor(0x000000, 0); // Trasparente per Passthrough Quest 3!
 renderer.xr.enabled = true;
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.84;
+renderer.toneMappingExposure = 0.96;
 container.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -267,13 +267,13 @@ controls.target.set(0, 1.15, -0.75);
 controls.update();
 
 // Luci morbide uniformi da galleria 360° con luminosità naturale (non sovraesposte in Passthrough!)
-const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.95);
+const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.08);
 scene.add(hemi);
-const dirLight = new THREE.DirectionalLight(0xfffbeb, 0.72);
+const dirLight = new THREE.DirectionalLight(0xfffbeb, 0.82);
 dirLight.position.set(0.8, 2.4, 1.2);
 dirLight.castShadow = true;
 scene.add(dirLight);
-const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.45);
+const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.52);
 fillLight.position.set(-1.2, 1.8, -1.0);
 scene.add(fillLight);
 const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.65);
