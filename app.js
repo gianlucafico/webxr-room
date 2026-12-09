@@ -625,6 +625,8 @@ let roomRelApplied = false;
 const restoredKeys = new Set();  // Chiavi già riposizionate rispetto all'ancora stanza
 
 let saveRoomBtnMesh = null;
+let snapBtnMesh = null;
+let snapEnabled = false; // OFF di default: posizionamento 100% libero senza ribaltamenti al rilascio!
 let saveBtnTimer = null;
 let updatePanelStatus = () => {};
 
@@ -957,10 +959,10 @@ scene.add(catalogGroup);
 function buildCatalogPanel() {
   // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione + barra stato 3D
   const panelBg = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 1.04, 0.012),
+    new THREE.BoxGeometry(0.46, 1.12, 0.012),
     new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.88 })
   );
-  panelBg.position.set(0, -0.14, 0);
+  panelBg.position.set(0, -0.18, 0);
   catalogGroup.add(panelBg);
 
   // Titolo
@@ -1005,12 +1007,17 @@ function buildCatalogPanel() {
   catalogGroup.add(makeActionButton("⟲ Ruota", 0.052, -0.320, 0.010, "rotLeft", 0.096));
   catalogGroup.add(makeActionButton("⟳ Ruota", 0.156, -0.320, 0.010, "rotRight", 0.096));
 
+  // Riga Snap magnetico OFF/ON + Gira 180° rapido
+  snapBtnMesh = makeActionButton("🧲 Snap: OFF", -0.105, -0.390, 0.010, "toggleSnap", 0.195);
+  catalogGroup.add(snapBtnMesh);
+  catalogGroup.add(makeActionButton("🔄 Gira 180°", 0.105, -0.390, 0.010, "flip180", 0.195));
+
   // Azioni rapide Koala + Menu + Salva Stanza (VERDE) + Reset
-  catalogGroup.add(makeActionButton("🐨 Koala", -0.105, -0.398, 0.010, "toggleKoalaHug", 0.195));
-  catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.398, 0.010, "grabCatalog", 0.195));
-  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.470, 0.010, "saveRoom", 0.195, 0x15803d);
+  catalogGroup.add(makeActionButton("🐨 Koala", -0.105, -0.462, 0.010, "toggleKoalaHug", 0.195));
+  catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.462, 0.010, "grabCatalog", 0.195));
+  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.534, 0.010, "saveRoom", 0.195, 0x15803d);
   catalogGroup.add(saveRoomBtnMesh);
-  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.470, 0.010, "resetPose", 0.195));
+  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.534, 0.010, "resetPose", 0.195));
 
   // Barra di stato 3D leggibile direttamente dentro il Quest 3!
   const stC = document.createElement("canvas");
@@ -1019,7 +1026,7 @@ function buildCatalogPanel() {
   const stTex = new THREE.CanvasTexture(stC);
   stTex.colorSpace = THREE.SRGBColorSpace;
   const stMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.43, 0.056), new THREE.MeshBasicMaterial({ map: stTex }));
-  stMesh.position.set(0, -0.545, 0.009);
+  stMesh.position.set(0, -0.610, 0.009);
   catalogGroup.add(stMesh);
 
   updatePanelStatus = (msg, color = "#cbd5e1") => {
@@ -1228,14 +1235,26 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "scaleUp") scaleSelectedAsset(1.18);
   else if (action === "scaleDown") scaleSelectedAsset(0.85);
   else if (action === "removeSelected" && selectedAssetId) removeAsset(selectedAssetId);
-  else if (action === "moveLeft") moveSelected(-0.08, 0, 0);
-  else if (action === "moveRight") moveSelected(0.08, 0, 0);
-  else if (action === "moveUp") moveSelected(0, 0.08, 0);
-  else if (action === "moveDown") moveSelected(0, -0.08, 0);
-  else if (action === "moveFwd") moveSelected(0, 0, -0.08);
-  else if (action === "moveBack") moveSelected(0, 0, 0.08);
-  else if (action === "rotLeft") moveSelected(0, 0, 0, 0.25);
-  else if (action === "rotRight") moveSelected(0, 0, 0, -0.25);
+  else if (action === "toggleSnap") {
+    snapEnabled = !snapEnabled;
+    if (snapBtnMesh?.userData?.setStyle) {
+      snapBtnMesh.userData.setStyle(
+        snapEnabled ? "🧲 Snap: ON" : "🧲 Snap: OFF",
+        snapEnabled ? "#1d4ed8" : "#0f172a",
+        snapEnabled ? "#93c5fd" : "#38bdf8"
+      );
+    }
+    setStatus(snapEnabled ? "🧲 Snap pareti/tavoli ATTIVO" : "✋ Posizionamento LIBERO (Snap OFF)", "#7dd3fc");
+  }
+  else if (action === "flip180") moveSelected(0, 0, 0, Math.PI);
+  else if (action === "moveLeft") moveSelected(-0.03, 0, 0);
+  else if (action === "moveRight") moveSelected(0.03, 0, 0);
+  else if (action === "moveUp") moveSelected(0, 0.03, 0);
+  else if (action === "moveDown") moveSelected(0, -0.03, 0);
+  else if (action === "moveFwd") moveSelected(0, 0, -0.03);
+  else if (action === "moveBack") moveSelected(0, 0, 0.03);
+  else if (action === "rotLeft") moveSelected(0, 0, 0, Math.PI / 12);
+  else if (action === "rotRight") moveSelected(0, 0, 0, -Math.PI / 12);
 }
 
 for (let i = 0; i < 2; i++) {
@@ -1656,13 +1675,13 @@ function updateRoomPlanes(frame) {
 }
 
 function snapToRoomSurface(grp, key) {
-  if (!roomPlanes.length || !grp) return false;
+  if (!snapEnabled || !roomPlanes.length || !grp) return false;
   const assetId = key.startsWith("asset:") ? key.slice(6) : null;
   const preferWall = assetId && WALL_OBJECT_IDS.has(assetId);
   const objPos = grp.position;
 
   let bestPlane = null;
-  let bestDist = preferWall ? 0.22 : 0.16;
+  let bestDist = preferWall ? 0.18 : 0.14;
 
   for (const pl of roomPlanes) {
     if (preferWall && pl.orientation !== "vertical") continue;
@@ -1679,16 +1698,26 @@ function snapToRoomSurface(grp, key) {
   if (!bestPlane) return false;
   const { pl, signedDist } = bestPlane;
   if (pl.orientation === "vertical") {
-    // Aggancia al muro reale lasciando 2.5 cm di sporgenza lungo la normale
-    grp.position.addScaledVector(pl.normal, 0.025 - signedDist);
-    grp.rotation.y = pl.yaw;
-    statusText.textContent = "Agganciato alla parete della stanza! Posizione salvata.";
+    // Mantiene il lato verso cui il quadro sta già guardando (NON lo ribalta MAI al contrario!)
+    const curY = grp.rotation.y;
+    const normAng = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    const d0 = Math.abs(normAng(curY - pl.yaw));
+    const d180 = Math.abs(normAng(curY - (pl.yaw + Math.PI)));
+    grp.rotation.y = d0 <= d180 ? pl.yaw : pl.yaw + Math.PI;
+
+    // Calcola il semi-spessore reale lungo la normale per appoggiarlo a filo muro senza sprofondare
+    const box = new THREE.Box3().setFromObject(grp);
+    const sz = box.getSize(new THREE.Vector3());
+    const halfDepth = (Math.abs(pl.normal.x) * sz.x + Math.abs(pl.normal.z) * sz.z) * 0.5;
+    const sign = signedDist >= 0 ? 1 : -1;
+    grp.position.addScaledVector(pl.normal, sign * (halfDepth + 0.008) - signedDist);
+    setStatus("🧲 Allineato a filo parete!", "#86efac");
   } else {
     // Appoggia sulla superficie orizzontale (tavolo/mensola)
     const box = new THREE.Box3().setFromObject(grp);
     const halfH = (box.max.y - box.min.y) * 0.5;
     grp.position.y += (halfH - signedDist);
-    statusText.textContent = "Appoggiato sul tavolo/mensola reale! Posizione salvata.";
+    setStatus("🧲 Appoggiato sulla superficie!", "#86efac");
   }
   return true;
 }
