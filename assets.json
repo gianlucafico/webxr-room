@@ -9,5 +9,5 @@
   { "id": "koala",           "label": "Trio Koala",        "file": "./assets/04_koala_pixal3d_00001.glb",     "size": 0.34 },
   { "id": "cubi_fiori",      "label": "Cubi Fiori",        "file": "./assets/05_cubi_fiori_00001.glb",        "size": 0.46 },
   { "id": "diorama_ny",      "label": "🗽 Diorama NY",     "file": "./assets/diorama_new_york.glb?v=3",       "size": 0.36 },
-  { "id": "diorama_summit",  "label": "🌆 Diorama Summit", "file": "./assets/diorama_summit_ny.glb?v=1",      "size": 0.36 }
+  { "id": "diorama_summit",  "label": "🌆 Diorama Summit", "file": "./assets/diorama_summit_ny.glb?v=2",      "size": 0.36 }
 ]
