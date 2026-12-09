@@ -1411,15 +1411,20 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
           scaleFactor,
           primaryRoot: root,
           altRoot: null,
-          showingAlt: false,
+          altRoot2: null,
+          variantIndex: 0,
           swapAnim: null,
           altLoading: false,
+          altLoading2: false,
         };
         placedAssets.set(assetDef.id, entryObj);
 
-        // Precarica silenziosamente la variante magica (es. pannello 3 foto in legno per Quadro Albero!)
+        // Precarica silenziosamente le varianti magiche del Quadro Albero
         if (assetDef.altFile) {
-          preloadAssetVariant(entryObj);
+          preloadAssetVariant(entryObj, 1);
+        }
+        if (assetDef.altFile2) {
+          preloadAssetVariant(entryObj, 2);
         }
 
         selectedAssetId = assetDef.id;
@@ -1437,28 +1442,31 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
   });
 }
 
-function preloadAssetVariant(entry) {
-  if (!entry || !entry.def?.altFile || entry.altRoot || entry.altLoading) return Promise.resolve(entry?.altRoot || null);
-  entry.altLoading = true;
+function preloadAssetVariant(entry, which = 1) {
+  const url = which === 2 ? entry?.def?.altFile2 : entry?.def?.altFile;
+  const rootKey = which === 2 ? "altRoot2" : "altRoot";
+  const loadKey = which === 2 ? "altLoading2" : "altLoading";
+  if (!entry || !url || entry[rootKey] || entry[loadKey]) return Promise.resolve(entry?.[rootKey] || null);
+  entry[loadKey] = true;
   return new Promise((resolve) => {
     gltfLoader.load(
-      entry.def.altFile,
+      url,
       (gltf) => {
         const altRoot = gltf.scene;
         const altBox = new THREE.Box3().setFromObject(altRoot);
         const altCenter = altBox.getCenter(new THREE.Vector3());
-        // Centra X e Y lasciando Z=0 a filo muro così la cornice in legno sporge pulita verso la stanza!
+        // Centra X e Y lasciando Z=0 a filo muro così le cornici sporgono pulite verso la stanza!
         altRoot.position.set(-altCenter.x, -altCenter.y, 0);
         altRoot.visible = false;
         entry.group.add(altRoot);
-        entry.altRoot = altRoot;
-        entry.altLoading = false;
+        entry[rootKey] = altRoot;
+        entry[loadKey] = false;
         resolve(altRoot);
       },
       undefined,
       (err) => {
-        console.error("Alt GLB load error", entry.def.altFile, err);
-        entry.altLoading = false;
+        console.error("Alt GLB load error", url, err);
+        entry[loadKey] = false;
         resolve(null);
       }
     );
@@ -1469,21 +1477,30 @@ async function toggleAssetVariant(assetId) {
   const entry = placedAssets.get(assetId);
   if (!entry || !entry.def?.altFile) return false;
   if (entry.swapAnim) return true;
-  if (!entry.altRoot) {
+  const maxVariants = entry.def?.altFile2 ? 3 : 2;
+  const targetIdx = (entry.variantIndex + 1) % maxVariants;
+  if (targetIdx === 1 && !entry.altRoot) {
     setStatus(`✨ Carico foto magiche di ${entry.def.label}...`, "#fde047");
-    const loaded = await preloadAssetVariant(entry);
+    const loaded = await preloadAssetVariant(entry, 1);
     if (!loaded) {
       setStatus("⚠ Errore caricamento foto quadro", "#fb923c");
       return false;
     }
+  } else if (targetIdx === 2 && !entry.altRoot2) {
+    setStatus(`🖼️ Carico Dittico Moderno di ${entry.def.label}...`, "#fde047");
+    const loaded = await preloadAssetVariant(entry, 2);
+    if (!loaded) {
+      setStatus("⚠ Errore caricamento dittico", "#fb923c");
+      return false;
+    }
   }
-  const targetAlt = !entry.showingAlt;
-  entry.swapAnim = { progress: 0, swapped: false, targetAlt };
+  entry.swapAnim = { progress: 0, swapped: false, targetIdx };
   pulseHaptics(0.55, 85);
-  setStatus(
-    targetAlt ? `✨ ${entry.def.label} → Trittico 3 Foto in Legno!` : `🖼️ ${entry.def.label} → Quadro Originale`,
-    targetAlt ? "#fde047" : "#7dd3fc"
-  );
+  const msg =
+    targetIdx === 1 ? `✨ ${entry.def.label} → Trittico 3 Foto in Legno!` :
+    targetIdx === 2 ? `🖼️ ${entry.def.label} → Dittico 2 Quadretti Moderni!` :
+                      `🖼️ ${entry.def.label} → Quadro Originale`;
+  setStatus(msg, targetIdx === 0 ? "#7dd3fc" : "#fde047");
   return true;
 }
 
@@ -1492,33 +1509,35 @@ function updateAssetSwaps(dt) {
   for (const entry of placedAssets.values()) {
     const anim = entry.swapAnim;
     if (!anim) continue;
+    const getRoot = (idx) => (idx === 0 ? entry.primaryRoot : idx === 1 ? entry.altRoot : entry.altRoot2);
     anim.progress = Math.min(1, anim.progress + safeDt * 1.9);
     const p = anim.progress;
     // Transizione elegante a rotazione/chiusura orizzontale morbida (~0.52s)
     if (p < 0.5) {
       const s = 1 - Math.sin((p / 0.5) * Math.PI * 0.5);
-      const cur = entry.showingAlt ? entry.altRoot : entry.primaryRoot;
+      const cur = getRoot(entry.variantIndex);
       if (cur) cur.scale.x = Math.max(0.02, s);
     } else {
       if (!anim.swapped) {
         anim.swapped = true;
-        entry.showingAlt = anim.targetAlt;
-        if (entry.primaryRoot) {
-          entry.primaryRoot.visible = !entry.showingAlt;
-          entry.primaryRoot.scale.x = 1;
-        }
-        if (entry.altRoot) {
-          entry.altRoot.visible = entry.showingAlt;
-          entry.altRoot.scale.x = 0.02;
-        }
+        entry.variantIndex = anim.targetIdx;
+        [0, 1, 2].forEach((idx) => {
+          const r = getRoot(idx);
+          if (r) {
+            r.visible = idx === entry.variantIndex;
+            r.scale.x = idx === entry.variantIndex ? 0.02 : 1;
+          }
+        });
       }
       const s = Math.sin(((p - 0.5) / 0.5) * Math.PI * 0.5);
-      const next = entry.showingAlt ? entry.altRoot : entry.primaryRoot;
+      const next = getRoot(entry.variantIndex);
       if (next) next.scale.x = Math.max(0.02, s);
     }
     if (p >= 1) {
-      if (entry.primaryRoot) entry.primaryRoot.scale.x = 1;
-      if (entry.altRoot) entry.altRoot.scale.x = 1;
+      [0, 1, 2].forEach((idx) => {
+        const r = getRoot(idx);
+        if (r) r.scale.x = 1;
+      });
       entry.swapAnim = null;
     }
   }
@@ -2061,7 +2080,7 @@ document.getElementById("btn-reset-pos").onclick = () => resetLayout();
 // 7. Pulsante WebXR Passthrough AR (Quest 3 + Space Setup + Persistent Anchors)
 // ============================================================================
 const roomPlanes = []; // { orientation, pos: Vector3, normal: Vector3, yaw: number }
-const WALL_OBJECT_IDS = new Set(["quadro_rosso", "quadro_albero", "quadro_marilyn", "orologio", "ventaglio", "cubi_fiori", "decal_lei", "decal_lui"]);
+const WALL_OBJECT_IDS = new Set(["quadro_rosso", "quadro_albero", "quadro_marilyn", "orologio", "ventaglio", "cubi_fiori"]);
 
 function updateRoomPlanes(frame) {
   const refSpace = renderer.xr.getReferenceSpace();
