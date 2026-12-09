@@ -1109,7 +1109,7 @@ function buildCatalogPanel() {
   const tctx = titleC.getContext("2d");
   tctx.fillStyle = "#0f172a"; tctx.fillRect(0, 0, 512, 72);
   tctx.fillStyle = "#7dd3fc"; tctx.font = "bold 32px sans-serif"; tctx.textAlign = "center"; tctx.textBaseline = "middle";
-  tctx.fillText("I Tuoi Oggetti 3D (9)", 256, 36);
+  tctx.fillText("I Tuoi Oggetti 3D (10)", 256, 36);
   const titleTex = new THREE.CanvasTexture(titleC);
   titleTex.colorSpace = THREE.SRGBColorSpace;
   const titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.058), new THREE.MeshBasicMaterial({ map: titleTex }));
