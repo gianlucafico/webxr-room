@@ -668,7 +668,8 @@ const pointerDots = [];
 // Stato presa e spostamento + Single Persistent Room Anchor (__room_root__)
 let grabState = null; // { group, key, controller, offsetPos, startCtrlYaw, startGroupYaw }
 let roomAnchor = null;           // Unica XRAnchor persistente per tutta la stanza Quest 3!
-let lastAnchorFrame = null;      // { pos: [x,y,z], yaw: number } dell'ancora stanza nel frame corrente
+let lastAnchorFrame = null;      // { pos: Vector3, yaw: number, quat: Quaternion } dell'ancora nel frame corrente
+let appliedAnchorFrame = null;   // Ultima posa ancora effettivamente applicata (con deadzone anti-vibrazione!)
 let pendingAnchorRestore = false;
 let pendingSaveRoomInXR = false;
 let anchorBusy = false;
@@ -1045,6 +1046,7 @@ async function resetLayout() {
     roomAnchor = null;
   }
   lastAnchorFrame = null;
+  appliedAnchorFrame = null;
   restoredKeys.clear();
   cachedLayoutData = {};
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
@@ -1306,12 +1308,23 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
           wrapper.rotation.y = -angle;
         }
 
-        wrapper.traverse((child) => {
-          if (child.isMesh) {
-            child.userData = { action: "grabAsset", assetId: assetDef.id };
-            interactables.push(child);
-          }
+        // Box invisibile da 12 triangoli per il raycaster (invece di testare 100k-320k triangoli a ogni frame!)
+        const minHit = 0.04 / Math.max(baseScale, 0.001);
+        const hitGeo = new THREE.BoxGeometry(
+          Math.max(size.x, minHit),
+          Math.max(size.y, minHit),
+          Math.max(size.z, minHit)
+        );
+        const hitMat = new THREE.MeshBasicMaterial({
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          colorWrite: false,
         });
+        const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+        hitMesh.userData = { action: "grabAsset", assetId: assetDef.id };
+        wrapper.add(hitMesh);
+        interactables.push(hitMesh);
 
         scene.add(wrapper);
         placedAssets.set(assetDef.id, { def: assetDef, group: wrapper, baseScale, scaleFactor });
@@ -1937,9 +1950,24 @@ async function initXR() {
       optionalFeatures: ["local-floor", "hand-tracking", "anchors", "plane-detection", "mesh-detection", "layers"],
     });
     renderer.xr.setSession(session);
+    // Ottimizzazioni GPU Quest 3 Passthrough: Foveated Rendering hardware + niente shadowMap superflua
+    if (typeof renderer.xr.setFoveation === "function") {
+      try { renderer.xr.setFoveation(0.8); } catch (_) {}
+    }
+    renderer.shadowMap.enabled = false;
+    dirLight.castShadow = false;
+    session.addEventListener("end", () => {
+      arBtn.style.display = "";
+      renderer.shadowMap.enabled = true;
+      dirLight.castShadow = true;
+      roomAnchor = null;
+      lastAnchorFrame = null;
+      appliedAnchorFrame = null;
+    });
     arBtn.style.display = "none";
     roomAnchor = null;
     lastAnchorFrame = null;
+    appliedAnchorFrame = null;
     restoredKeys.clear();
     pendingAnchorRestore = true;
     roomRelApplied = false;
@@ -2131,13 +2159,23 @@ function extractAnchorFrame(anchorPose) {
   return { pos: new THREE.Vector3(p.x, p.y, p.z), yaw, quat };
 }
 
-function applyAllAnchorRelObjects(aFrame) {
+function anchorDriftedSignificantly(a, b) {
+  if (!a || !b) return true;
+  const dist = a.pos.distanceTo(b.pos);
+  let dy = Math.abs(a.yaw - b.yaw) % (Math.PI * 2);
+  if (dy > Math.PI) dy = Math.PI * 2 - dy;
+  // Deadzone anti-tremolio: ignora micro-jitter SLAM (< 1.5 cm e < 0.8°) così gli oggetti lontani non vibrano!
+  return dist > 0.015 || dy > 0.014;
+}
+
+function applyAllAnchorRelObjects(aFrame, onlyUnrestored = false) {
   const data = readSavedLayout();
   let activeCount = 0;
   let newlyRestored = false;
 
   const applyOne = (key, entryData) => {
     if (!entryData || !entryData.anchorRel) return;
+    if (onlyUnrestored && restoredKeys.has(key)) return;
     // Non sovrascrivere mentre l'utente sta afferrando/spostando l'oggetto o mentre il koala è in abbraccio/rientro!
     if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key)) return;
     if (key === "koala" && koalaHugMode !== "none") return;
@@ -2216,10 +2254,12 @@ function handleAnchors(frame) {
     let aPose = null;
     try { aPose = frame.getAnchorPose(roomAnchor, refSpace); } catch (_) {}
     if (aPose) {
-      lastAnchorFrame = extractAnchorFrame(aPose);
+      const curFrame = extractAnchorFrame(aPose);
+      lastAnchorFrame = curFrame;
       if (pendingFinishSaveAfterAnchor || pendingSaveRoomInXR) {
         pendingFinishSaveAfterAnchor = false;
         pendingSaveRoomInXR = false;
+        appliedAnchorFrame = { pos: curFrame.pos.clone(), yaw: curFrame.yaw, quat: curFrame.quat.clone() };
         const { count } = writeAllObjectsToLayout(lastAnchorFrame);
         restoredKeys.clear();
         restoredKeys.add("reader"); restoredKeys.add("koala"); restoredKeys.add("catalog");
@@ -2234,9 +2274,13 @@ function handleAnchors(frame) {
           flashSaveButton("⚠ SALV. LOCALE", "#b45309", "#fcd34d", 3200);
           setStatus(`⚠ Salvato senza UUID persistente (${count})`, "#fde047");
         }
+      } else if (!appliedAnchorFrame || anchorDriftedSignificantly(appliedAnchorFrame, curFrame)) {
+        // Primo ancoraggio o vero riposizionamento stanza (> 1.5 cm / > 0.8°): aggiorna tutto
+        appliedAnchorFrame = { pos: curFrame.pos.clone(), yaw: curFrame.yaw, quat: curFrame.quat.clone() };
+        applyAllAnchorRelObjects(appliedAnchorFrame, false);
       } else {
-        // Riallinea automaticamente gli oggetti (inclusi .glb appena scaricati!)
-        applyAllAnchorRelObjects(lastAnchorFrame);
+        // Ancora stabile: NON ritoccare gli oggetti già posizionati (zero tremolio!), aggiorna solo eventuali .glb appena scaricati
+        applyAllAnchorRelObjects(appliedAnchorFrame, true);
       }
     }
     return;
