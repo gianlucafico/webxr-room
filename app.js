@@ -252,7 +252,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 30);
 camera.position.set(0, 1.38, 0.35);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setClearColor(0x000000, 0); // Trasparente per Passthrough Quest 3!
@@ -261,6 +261,25 @@ renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 container.appendChild(renderer.domElement);
+
+const MAX_ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+function enhanceModelSharpness(root) {
+  root.traverse((child) => {
+    if (!child.isMesh || !child.material) return;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const m of mats) {
+      for (const k of ["map", "emissiveMap", "normalMap", "roughnessMap", "metalnessMap"]) {
+        const tex = m[k];
+        if (tex && tex.isTexture) {
+          tex.anisotropy = MAX_ANISO;
+          tex.minFilter = THREE.LinearMipmapLinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.needsUpdate = true;
+        }
+      }
+    }
+  });
+}
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.15, -0.75);
@@ -1283,6 +1302,7 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       assetDef.file,
       (gltf) => {
         const root = gltf.scene;
+        enhanceModelSharpness(root);
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
@@ -1949,10 +1969,14 @@ async function initXR() {
     const session = await navigator.xr.requestSession("immersive-ar", {
       optionalFeatures: ["local-floor", "hand-tracking", "anchors", "plane-detection", "mesh-detection", "layers"],
     });
+    // Super-sampling WebXR 1.35x + MSAA per bordi ultra-nitidi e meno righettature su Quest 3!
+    if (typeof renderer.xr.setFramebufferScaleFactor === "function") {
+      try { renderer.xr.setFramebufferScaleFactor(1.35); } catch (_) {}
+    }
     renderer.xr.setSession(session);
-    // Ottimizzazioni GPU Quest 3 Passthrough: Foveated Rendering hardware + niente shadowMap superflua
+    // Foveation leggera (0.2) per nitidezza su tutta la lente + niente shadowMap superflua in AR
     if (typeof renderer.xr.setFoveation === "function") {
-      try { renderer.xr.setFoveation(0.8); } catch (_) {}
+      try { renderer.xr.setFoveation(0.2); } catch (_) {}
     }
     renderer.shadowMap.enabled = false;
     dirLight.castShadow = false;
