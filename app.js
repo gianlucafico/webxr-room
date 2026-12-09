@@ -258,21 +258,21 @@ renderer.setClearColor(0x000000, 0); // Trasparente per Passthrough Quest 3!
 renderer.xr.enabled = true;
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
+renderer.toneMappingExposure = 0.84;
 container.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.15, -0.75);
 controls.update();
 
-// Luci morbide uniformi da galleria 360° (evita guance/ombre scure sui diorami da qualsiasi angolazione!)
-const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.25);
+// Luci morbide uniformi da galleria 360° con luminosità naturale (non sovraesposte in Passthrough!)
+const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.95);
 scene.add(hemi);
-const dirLight = new THREE.DirectionalLight(0xfffbeb, 0.95);
+const dirLight = new THREE.DirectionalLight(0xfffbeb, 0.72);
 dirLight.position.set(0.8, 2.4, 1.2);
 dirLight.castShadow = true;
 scene.add(dirLight);
-const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.60);
+const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.45);
 fillLight.position.set(-1.2, 1.8, -1.0);
 scene.add(fillLight);
 const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.65);
@@ -1953,8 +1953,12 @@ async function initXR() {
     const session = await navigator.xr.requestSession("immersive-ar", {
       optionalFeatures: ["local-floor", "hand-tracking", "anchors", "plane-detection", "mesh-detection", "layers"],
     });
+    // Super-sampling WebXR 1.5x + MSAA + Foveation OFF per massima nitidezza anti-aliasing su Quest 3!
+    if (typeof renderer.xr.setFramebufferScaleFactor === "function") {
+      try { renderer.xr.setFramebufferScaleFactor(1.5); } catch (_) {}
+    }
     renderer.xr.setSession(session);
-    // Disattiva il Foveated Rendering (0 = nitidezza piena uniforme) senza alterare lo scale factor WebXR
+    // Disattiva del tutto il Foveated Rendering (0 = nitidezza piena uniforme su tutta la lente!)
     if (typeof renderer.xr.setFoveation === "function") {
       try { renderer.xr.setFoveation(0); } catch (_) {}
     }
