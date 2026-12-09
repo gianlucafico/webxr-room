@@ -494,10 +494,12 @@ function makeActionButton(label, x, y, z, action, width = 0.14, color = 0x1e293b
   return mesh;
 }
 
-readerGroup.add(makeActionButton("‹ Prec", -0.23, -PAGE_H / 2 - 0.055, 0.005, "prevPage", 0.12));
-readerGroup.add(makeActionButton("Chiudi", -0.08, -PAGE_H / 2 - 0.055, 0.005, "closeBook", 0.14));
-readerGroup.add(makeActionButton("✋ Sposta", 0.08, -PAGE_H / 2 - 0.055, 0.005, "grabReader", 0.15));
-readerGroup.add(makeActionButton("Succ ›", 0.23, -PAGE_H / 2 - 0.055, 0.005, "nextPage", 0.12));
+readerGroup.add(makeActionButton("‹ Prec", -0.24, -PAGE_H / 2 - 0.055, 0.005, "prevPage", 0.11));
+readerGroup.add(makeActionButton("Chiudi", -0.10, -PAGE_H / 2 - 0.055, 0.005, "closeBook", 0.12));
+readerGroup.add(makeActionButton("✋ Sposta", 0.06, -PAGE_H / 2 - 0.055, 0.005, "grabReader", 0.14));
+readerGroup.add(makeActionButton("Succ ›", 0.22, -PAGE_H / 2 - 0.055, 0.005, "nextPage", 0.11));
+readerGroup.add(makeActionButton("∠ Inclina −", -0.09, -PAGE_H / 2 - 0.112, 0.005, "tiltReaderDown", 0.15));
+readerGroup.add(makeActionButton("∠ Inclina +", 0.09, -PAGE_H / 2 - 0.112, 0.005, "tiltReaderUp", 0.15));
 
 function refreshSpreadTextures() {
   if (!currentBook) return;
@@ -518,6 +520,17 @@ function refreshSpreadTextures() {
   openRightCover.material.color.copy(col);
 }
 
+function getCurrentReaderKey() {
+  return openBookId ? `reader:${openBookId}` : "reader";
+}
+
+function tiltOpenBook(deltaX) {
+  if (!readerGroup.visible || !openBookId) return;
+  readerGroup.rotation.x = THREE.MathUtils.clamp(readerGroup.rotation.x + deltaX, -1.48, 0.35);
+  saveLayout(getCurrentReaderKey());
+  setStatus(`∠ Inclinazione fotolibro: ${Math.round(THREE.MathUtils.radToDeg(readerGroup.rotation.x))}°`, "#7dd3fc");
+}
+
 function openBook(idx) {
   if (openBookId && physicalBooks.has(openBookId)) {
     physicalBooks.get(openBookId).group.visible = true;
@@ -525,17 +538,31 @@ function openBook(idx) {
   currentBook = BOOKS[idx];
   openBookId = currentBook.id;
   selectedBookId = currentBook.id;
+  const rKey = getCurrentReaderKey();
   const entry = physicalBooks.get(openBookId);
   if (entry) {
     entry.group.visible = false;
-    const saved = readSavedLayout();
-    if (!saved.reader) {
+    const allSaved = readSavedLayout();
+    const saved = allSaved[rKey];
+    if (saved && saved.anchorRel && lastAnchorFrame) {
+      const world = fromAnchorRel(saved.anchorRel, lastAnchorFrame);
+      if (world) {
+        readerGroup.position.set(world.pos[0], world.pos[1], world.pos[2]);
+        readerGroup.rotation.y = world.rotY;
+        readerGroup.rotation.x = typeof saved.rotX === "number" ? saved.rotX : -0.45;
+      }
+    } else if (saved && Array.isArray(saved.pos)) {
+      readerGroup.position.fromArray(saved.pos);
+      readerGroup.rotation.y = saved.rotY || 0;
+      readerGroup.rotation.x = typeof saved.rotX === "number" ? saved.rotX : -0.45;
+    } else {
       readerGroup.position.set(
         entry.group.position.x,
         Math.max(entry.group.position.y + 0.24, 1.05),
         entry.group.position.z + 0.06
       );
       readerGroup.rotation.y = entry.group.rotation.y;
+      readerGroup.rotation.x = -0.45;
     }
   }
   currentSpread = 0;
@@ -543,7 +570,7 @@ function openBook(idx) {
   flipPivot.visible = false;
   refreshSpreadTextures();
   readerGroup.visible = true;
-  statusText.textContent = `Stai sfogliando "${currentBook.title}". Tocca le pagine per girare o premi Chiudi per rimetterlo sul tavolo.`;
+  setStatus(`📖 "${currentBook.title}" aperto (usa Grip o ∠ per inclinare)`, "#7dd3fc");
 }
 
 function closeBook() {
@@ -824,12 +851,18 @@ function saveLayout(key) {
   const posArr = grp.position.toArray();
   const anchorRel = toAnchorRel(posArr, grp.rotation.y);
   const roomRel = toRoomRel(posArr, grp.rotation.y);
+  const isReaderKey = key === "reader" || key.startsWith("reader:");
   data[key] = {
     pos: posArr,
     rotY: grp.rotation.y,
+    ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
     ...(anchorRel ? { anchorRel } : {}),
     ...(roomRel ? { roomRel } : {}),
   };
+  if (key === "koala" && koalaHugMode === "none") {
+    koalaHomePos.copy(grp.position);
+    koalaHomeRotY = grp.rotation.y;
+  }
   persistLayoutData(data);
   if (renderer.xr.isPresenting && !roomAnchor) {
     pendingSaveRoomInXR = true;
@@ -844,21 +877,34 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   const saveKey = (k) => {
     const grp = getGroupByKey(k);
     if (!grp) return;
-    const posArr = grp.position.toArray();
-    const anchorRel = toAnchorRel(posArr, grp.rotation.y, aFrame);
-    const roomRel = toRoomRel(posArr, grp.rotation.y);
+    // Per il koala, se sta abbracciando salviamo comunque la sua posizione "casa"!
+    const posArr = (k === "koala" && koalaHugMode !== "none") ? koalaHomePos.toArray() : grp.position.toArray();
+    const rotY = (k === "koala" && koalaHugMode !== "none") ? koalaHomeRotY : grp.rotation.y;
+    const anchorRel = toAnchorRel(posArr, rotY, aFrame);
+    const roomRel = toRoomRel(posArr, rotY);
+    const isReaderKey = k === "reader" || k.startsWith("reader:");
     data[k] = {
       pos: posArr,
-      rotY: grp.rotation.y,
+      rotY,
+      ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
       ...(anchorRel ? { anchorRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
     count++;
   };
-  saveKey("reader");
+  if (readerGroup.visible && openBookId) saveKey(getCurrentReaderKey());
   saveKey("koala");
   saveKey("catalog");
   for (const id of physicalBooks.keys()) saveKey(`book:${id}`);
+  // Aggiorna anchorRel anche per gli altri fotolibri aperti già salvati in precedenza
+  if (aFrame) {
+    for (const id of physicalBooks.keys()) {
+      const rk = `reader:${id}`;
+      if (rk !== getCurrentReaderKey() && data[rk] && Array.isArray(data[rk].pos) && !data[rk].anchorRel) {
+        data[rk].anchorRel = toAnchorRel(data[rk].pos, data[rk].rotY || 0, aFrame);
+      }
+    }
+  }
   for (const [id, entry] of placedAssets.entries()) {
     const posArr = entry.group.position.toArray();
     const anchorRel = toAnchorRel(posArr, entry.group.rotation.y, aFrame);
@@ -963,6 +1009,12 @@ function getYaw(obj) {
   obj.getWorldQuaternion(tempQuat);
   tempEuler.setFromQuaternion(tempQuat, "YXZ");
   return tempEuler.y;
+}
+
+function getPitch(obj) {
+  obj.getWorldQuaternion(tempQuat);
+  tempEuler.setFromQuaternion(tempQuat, "YXZ");
+  return tempEuler.x;
 }
 
 // ============================================================================
@@ -1096,6 +1148,7 @@ function buildCatalogPanel() {
 
 function getGroupByKey(key) {
   if (key === "reader") return readerGroup;
+  if (key.startsWith("reader:")) return (openBookId && key === `reader:${openBookId}`) ? readerGroup : null;
   if (key === "catalog") return catalogGroup;
   if (key === "koala") return koala.group;
   if (key.startsWith("book:")) return physicalBooks.get(key.slice(5))?.group || null;
@@ -1234,22 +1287,27 @@ async function spawnAllAssets() {
 }
 
 function startGrab(key, controller) {
-  if (isLocked(key)) {
+  const actualKey = key === "reader" ? getCurrentReaderKey() : key;
+  if (isLocked(actualKey)) {
     setStatus("🔒 Oggetto bloccato! Tocca 🔒 nel menu per sbloccarlo.", "#fca5a5");
     return;
   }
-  const group = getGroupByKey(key);
+  if (actualKey === "koala") koalaHugMode = "none";
+  const group = getGroupByKey(actualKey);
   if (!group) return;
-  if (key.startsWith("asset:")) selectedAssetId = key.slice(6);
+  if (actualKey.startsWith("asset:")) selectedAssetId = actualKey.slice(6);
   const ctrlPos = new THREE.Vector3();
   controller.getWorldPosition(ctrlPos);
   grabState = {
     group,
-    key,
+    key: actualKey,
     controller,
     offsetPos: group.position.clone().sub(ctrlPos),
     startCtrlYaw: getYaw(controller),
     startGroupYaw: group.rotation.y,
+    startCtrlPitch: getPitch(controller),
+    startGroupPitch: group.rotation.x,
+    allowPitch: actualKey === "reader" || actualKey.startsWith("reader:"),
   };
   statusText.textContent = "Spostamento attivo: rilascia per salvare la posizione.";
 }
@@ -1275,6 +1333,8 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "toggleLock") toggleLock(lockKey);
   else if (action === "nextPage" && readerGroup.visible) triggerFlip(1);
   else if (action === "prevPage" && readerGroup.visible) triggerFlip(-1);
+  else if (action === "tiltReaderUp" && readerGroup.visible) tiltOpenBook(0.175);
+  else if (action === "tiltReaderDown" && readerGroup.visible) tiltOpenBook(-0.175);
   else if ((action === "closeBook" || action === "backToShelf") && readerGroup.visible) closeBook();
   else if (action === "resetPose") resetLayout();
   else if (action === "saveRoom") saveEntireRoom();
@@ -1419,6 +1479,7 @@ function findGrabTargetAt(pos) {
         if (act === "grabAsset") k = `asset:${target.userData.assetId}`;
         else if (act === "physicalBook") k = `book:${target.userData.bookId}`;
         else if (act === "koala") k = "koala";
+        else if (act === "grabReader") k = getCurrentReaderKey();
         else k = act.replace("grab", "").toLowerCase();
         if (isLocked(k)) continue;
         return k;
@@ -1568,7 +1629,7 @@ function moveSelected(dx, dy, dz, dRotY = 0) {
     key = `asset:${selectedAssetId}`;
   } else if (readerGroup.visible) {
     grp = readerGroup;
-    key = "reader";
+    key = getCurrentReaderKey();
   } else if (selectedBookId && physicalBooks.has(selectedBookId)) {
     grp = physicalBooks.get(selectedBookId).group;
     key = `book:${selectedBookId}`;
@@ -1624,6 +1685,8 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
       selectedBookId = hitObj.userData.bookId;
     } else if (act === "koala") {
       key = "koala";
+    } else if (act === "grabReader") {
+      key = getCurrentReaderKey();
     } else {
       key = act.replace("grab", "").toLowerCase();
     }
@@ -1839,29 +1902,83 @@ koala.group.rotation.y = DEFAULT_KOALA_POSE.rotY;
 scene.add(koala.group);
 interactables.push(koala.hitMesh);
 
-let koalaHugMode = "none"; // "none" | "hug" (animazione abbraccio sul posto con Trigger!)
+let koalaHugMode = "none"; // "none" | "hugging" | "returning"
+const koalaHomePos = new THREE.Vector3(...DEFAULT_KOALA_POSE.pos);
+let koalaHomeRotY = DEFAULT_KOALA_POSE.rotY;
+
+function lerpAngle(a, b, t) {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
 
 function toggleKoalaHug(forceMode = null) {
   if (forceMode) {
     koalaHugMode = forceMode;
+  } else if (koalaHugMode === "none" || koalaHugMode === "returning") {
+    // Salva la posizione di casa prima di venire ad abbracciarti!
+    if (koalaHugMode === "none") {
+      koalaHomePos.copy(koala.group.position);
+      koalaHomeRotY = koala.group.rotation.y;
+    }
+    koalaHugMode = "hugging";
   } else {
-    koalaHugMode = koalaHugMode === "none" ? "hug" : "none";
+    koalaHugMode = "returning";
   }
-  pulseHaptics(0.45, 70);
-  if (koalaHugMode === "none") {
-    setStatus("🐨 Koala in posizione normale!", "#7dd3fc");
+  pulseHaptics(0.5, 80);
+  if (koalaHugMode === "hugging") {
+    setStatus("🐨❤️ Il Koala viene ad abbracciarti! (Re-click per rimandarlo al suo posto)", "#f9a8d4");
   } else {
-    setStatus("🐨❤️ Koala in posa abbraccio! (Premi Trigger per tornare normale)", "#f9a8d4");
+    setStatus("🐨 Il Koala torna esattamente al suo posto!", "#7dd3fc");
   }
 }
 
 const koalaUserPos = new THREE.Vector3();
+const koalaCamDir = new THREE.Vector3();
+const koalaTargetPos = new THREE.Vector3();
 
 function updateKoala(dt) {
   const xrCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
   xrCam.getWorldPosition(koalaUserPos);
 
-  const animState = koalaHugMode === "hug" ? "hugged" : "idle";
+  const isGrabbed =
+    (grabState && grabState.key === "koala") ||
+    (handGrab && handGrab.key === "koala") ||
+    (drag2D && drag2D.key === "koala");
+
+  if (koalaHugMode === "hugging" && !isGrabbed) {
+    xrCam.getWorldDirection(koalaCamDir);
+    koalaCamDir.y = 0;
+    if (koalaCamDir.lengthSq() < 0.001) koalaCamDir.set(0, 0, -1);
+    koalaCamDir.normalize();
+    koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.38 : 0.68);
+    koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.28 : koalaUserPos.y - 0.22;
+    koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 6));
+    const dx = koalaUserPos.x - koala.group.position.x;
+    const dz = koalaUserPos.z - koala.group.position.z;
+    if (Math.hypot(dx, dz) > 0.12) {
+      koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 7));
+    }
+  } else if (koalaHugMode === "returning" && !isGrabbed) {
+    // Se abbiamo una roomAnchor attiva, calcola la posizione di casa aggiornata rispetto all'ancora!
+    const data = readSavedLayout();
+    if (data.koala && data.koala.anchorRel && lastAnchorFrame) {
+      const world = fromAnchorRel(data.koala.anchorRel, lastAnchorFrame);
+      if (world) {
+        koalaHomePos.set(world.pos[0], world.pos[1], world.pos[2]);
+        koalaHomeRotY = world.rotY;
+      }
+    }
+    koala.group.position.lerp(koalaHomePos, Math.min(1, dt * 7));
+    koala.group.rotation.y = lerpAngle(koala.group.rotation.y, koalaHomeRotY, Math.min(1, dt * 7));
+    if (koala.group.position.distanceTo(koalaHomePos) < 0.015) {
+      koala.group.position.copy(koalaHomePos);
+      koala.group.rotation.y = koalaHomeRotY;
+      koalaHugMode = "none";
+    }
+  }
+
+  const animState = koalaHugMode === "hugging" ? "hugged" : "idle";
   koala.update(dt, animState, koalaUserPos);
 }
 
@@ -1940,14 +2057,22 @@ function applyAllAnchorRelObjects(aFrame) {
 
   const applyOne = (key, entryData) => {
     if (!entryData || !entryData.anchorRel) return;
-    // Non sovrascrivere mentre l'utente sta afferrando/spostando quell'oggetto!
+    // Non sovrascrivere mentre l'utente sta afferrando/spostando l'oggetto o mentre il koala è in abbraccio/rientro!
     if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key)) return;
+    if (key === "koala" && koalaHugMode !== "none") return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromAnchorRel(entryData.anchorRel, aFrame);
     if (world) {
       grp.position.set(world.pos[0], world.pos[1], world.pos[2]);
       grp.rotation.y = world.rotY;
+      if ((key === "reader" || key.startsWith("reader:")) && typeof entryData.rotX === "number") {
+        grp.rotation.x = entryData.rotX;
+      }
+      if (key === "koala") {
+        koalaHomePos.set(world.pos[0], world.pos[1], world.pos[2]);
+        koalaHomeRotY = world.rotY;
+      }
       activeCount++;
       if (!restoredKeys.has(key)) {
         restoredKeys.add(key);
@@ -1956,7 +2081,7 @@ function applyAllAnchorRelObjects(aFrame) {
     }
   };
 
-  applyOne("reader", data.reader);
+  if (readerGroup.visible && openBookId) applyOne(getCurrentReaderKey(), data[getCurrentReaderKey()]);
   applyOne("koala", data.koala);
   applyOne("catalog", data.catalog);
   for (const id of physicalBooks.keys()) applyOne(`book:${id}`, data[`book:${id}`]);
@@ -2088,12 +2213,20 @@ function handleAnchors(frame) {
 renderer.setAnimationLoop((time, frame) => {
   const dt = Math.min(clock.getDelta(), 0.05);
 
-  // Spostamento attivo in 3D
+  // Spostamento attivo in 3D (con inclinazione pitch per il fotolibro aperto!)
   if (grabState) {
     grabState.controller.getWorldPosition(tempVec);
     grabState.group.position.copy(tempVec).add(grabState.offsetPos);
     const curYaw = getYaw(grabState.controller);
     grabState.group.rotation.y = grabState.startGroupYaw + (curYaw - grabState.startCtrlYaw);
+    if (grabState.allowPitch) {
+      const curPitch = getPitch(grabState.controller);
+      grabState.group.rotation.x = THREE.MathUtils.clamp(
+        grabState.startGroupPitch + (curPitch - grabState.startCtrlPitch),
+        -1.48,
+        0.35
+      );
+    }
   }
 
   if (renderer.xr.isPresenting && frame) {
