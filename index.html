@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Fotolibri 3D — Quest 3 Passthrough</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d1017;
+      color: #f3f4f6;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      height: 100vh;
+    }
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+    }
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      right: 16px;
+      z-index: 10;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      pointer-events: none;
+    }
+    .panel {
+      background: rgba(15, 20, 30, 0.78);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 14px;
+      padding: 14px 18px;
+      max-width: 420px;
+      pointer-events: auto;
+    }
+    h1 { font-size: 1.05rem; margin-bottom: 6px; color: #7dd3fc; }
+    p { font-size: 0.85rem; line-height: 1.4; color: #cbd5e1; }
+    #ar-btn {
+      position: fixed;
+      bottom: 28px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      padding: 15px 30px;
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      box-shadow: 0 10px 30px rgba(14, 165, 233, 0.45);
+      cursor: pointer;
+    }
+    #ar-btn:disabled {
+      background: #334155;
+      box-shadow: none;
+      cursor: not-allowed;
+      opacity: 0.8;
+    }
+    .desktop-controls {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .btn-sm {
+      background: rgba(255, 255, 255, 0.1);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .btn-sm:hover { background: rgba(255, 255, 255, 0.2); }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <div id="hud">
+    <div class="panel">
+      <h1>Fotolibri 3D — Passthrough</h1>
+      <p id="status-text">
+        Anteprima 3D attiva. Apri questo link nel <strong>Meta Quest Browser</strong> e premi
+        <strong>Entra in Passthrough AR</strong> per vedere i fotolibri nella tua stanza e sfogliarli con mani o controller.
+      </p>
+      <div class="desktop-controls">
+        <button class="btn-sm" id="btn-prev">‹ Pagina Prec</button>
+        <button class="btn-sm" id="btn-next">Pagina Succ ›</button>
+        <button class="btn-sm" id="btn-shelf">← Libreria</button>
+        <button class="btn-sm" id="btn-koala">🐨 Abbraccia Koala</button>
+        <button class="btn-sm" id="btn-spawn-all">✦ Carica 9 Oggetti</button>
+        <button class="btn-sm" id="btn-scale-down">Scala −</button>
+        <button class="btn-sm" id="btn-scale-up">Scala +</button>
+        <button class="btn-sm" id="btn-rot-l">⟲ Ruota</button>
+        <button class="btn-sm" id="btn-rot-r">⟳ Ruota</button>
+        <button class="btn-sm" id="btn-mv-l">←</button>
+        <button class="btn-sm" id="btn-mv-r">→</button>
+        <button class="btn-sm" id="btn-mv-u">↑</button>
+        <button class="btn-sm" id="btn-mv-d">↓</button>
+        <button class="btn-sm" id="btn-mv-f">Avanti</button>
+        <button class="btn-sm" id="btn-mv-b">Dietro</button>
+        <button class="btn-sm" id="btn-save-room">💾 Salva Stanza</button>
+        <button class="btn-sm" id="btn-reset-pos">↺ Reset Posizione</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="ar-btn">Entra in Passthrough AR</button>
+
+  <script type="module" src="./app.js?v=6"></script>
+</body>
+</html>

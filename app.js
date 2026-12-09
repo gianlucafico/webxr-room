@@ -1,0 +1,1887 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
+import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
+import { createKoala } from "./koala.js?v=5";
+
+// ============================================================================
+// 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
+// ============================================================================
+const DEFAULT_BOOKS = [
+  {
+    id: "montagna",
+    title: "Alpi & Tramonti",
+    subtitle: "Fotolibro Viaggi • 2026",
+    coverColor: "#1e3a5f",
+    accentColor: "#38bdf8",
+    pages: [
+      { title: "Alba sul Ghiacciaio", caption: "Quota 3.100m — luce fredda del mattino", bg: ["#0f172a", "#38bdf8"], motif: "mountains" },
+      { title: "Sentiero nel Bosco", caption: "Abeti e nebbia tra i tornanti", bg: ["#064e3b", "#34d399"], motif: "forest" },
+      { title: "Lago Alpino", caption: "Riflessi immobili prima del tramonto", bg: ["#1e1b4b", "#818cf8"], motif: "lake" },
+      { title: "Rifugio di Notte", caption: "Via Lattea sopra le vette", bg: ["#090d16", "#f472b6"], motif: "stars" },
+      { title: "Vetta Finale", caption: "Panorama a 360° sulla valle", bg: ["#31102f", "#fb923c"], motif: "sun" },
+      { title: "Fine Capitolo", caption: "Stampato su carta cotone opaca", bg: ["#1f2937", "#94a3b8"], motif: "minimal" },
+    ],
+  },
+  {
+    id: "bachata",
+    title: "Serata Bachata",
+    subtitle: "Ricordi in Movimento",
+    coverColor: "#4c1d45",
+    accentColor: "#f472b6",
+    pages: [
+      { title: "Luci in Pista", caption: "Atmosfera calda e riflessi neon", bg: ["#2e1065", "#ec4899"], motif: "neon" },
+      { title: "Primo Giro", caption: "Movimento fluido e connessione", bg: ["#4c0519", "#fb7185"], motif: "rings" },
+      { title: "Dettagli & Ritmo", caption: "Scatto rubato a 60 fps", bg: ["#1e1b4b", "#22d3ee"], motif: "waves" },
+      { title: "Applauso Finale", caption: "Chiusura sul tempo forte", bg: ["#27272a", "#facc15"], motif: "stars" },
+    ],
+  },
+  {
+    id: "architettura",
+    title: "Geometrie & Luce",
+    subtitle: "Studio Minimal",
+    coverColor: "#1f2937",
+    accentColor: "#f59e0b",
+    pages: [
+      { title: "Ombrenette", caption: "Tagli di luce su cemento a vista", bg: ["#18181b", "#f59e0b"], motif: "arch" },
+      { title: "Scala Elicoidale", caption: "Prospettiva zenitale in bianco e nero", bg: ["#09090b", "#e4e4e7"], motif: "rings" },
+      { title: "Vetro e Acciaio", caption: "Riflessi dorati al crepuscolo", bg: ["#1e293b", "#fbbf24"], motif: "grid" },
+      { title: "Note di Stampa", caption: "Edizione limitata rilegata a mano", bg: ["#111827", "#60a5fa"], motif: "minimal" },
+    ],
+  },
+];
+
+let BOOKS = DEFAULT_BOOKS;
+
+// ============================================================================
+// 2. Generatore Texture Stampate ad Alta Nitidezza
+// ============================================================================
+const texLoader = new THREE.TextureLoader();
+
+function makeProceduralPageTexture(pageData, pageNum, isCover = false, bookTitle = "") {
+  const w = 1024;
+  const h = 1280;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+
+  if (isCover) {
+    // Copertina rigida telata/satinata
+    ctx.fillStyle = pageData.coverColor || "#1e293b";
+    ctx.fillRect(0, 0, w, h);
+
+    // Sottile grana tessile
+    ctx.fillStyle = "rgba(255,255,255,0.03)";
+    for (let y = 0; y < h; y += 6) ctx.fillRect(0, y, w, 2);
+
+    // Finestra foto centrale
+    const pad = 110;
+    const grad = ctx.createLinearGradient(pad, 240, w - pad, 860);
+    grad.addColorStop(0, pageData.pages[0].bg[0]);
+    grad.addColorStop(1, pageData.pages[0].bg[1]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(pad, 260, w - pad * 2, 560);
+
+    drawMotif(ctx, pageData.pages[0].motif, pad, 260, w - pad * 2, 560);
+
+    // Bordo oro/accento
+    ctx.strokeStyle = pageData.accentColor || "#38bdf8";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(pad - 12, 248, w - (pad - 12) * 2, 584);
+
+    // Titolo copertina
+    ctx.fillStyle = "#f8fafc";
+    ctx.textAlign = "center";
+    ctx.font = "bold 62px Georgia, serif";
+    ctx.fillText(pageData.title, w / 2, 955);
+
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = "30px sans-serif";
+    ctx.fillText(pageData.subtitle || "Fotolibro Stampato", w / 2, 1020);
+  } else {
+    // Pagina interna: carta fotografica bianco caldo con margine bianco
+    ctx.fillStyle = "#f6f4ef";
+    ctx.fillRect(0, 0, w, h);
+
+    // Leggera ombra verso la rilegatura centrale
+    const gutterGrad = ctx.createLinearGradient(0, 0, 70, 0);
+    gutterGrad.addColorStop(0, "rgba(0,0,0,0.16)");
+    gutterGrad.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gutterGrad;
+    ctx.fillRect(0, 0, 70, h);
+
+    // Area fotografica con bordo bianco stile fotolibro stampato
+    const m = 78;
+    const photoW = w - m * 2;
+    const photoH = 820;
+    const grad = ctx.createLinearGradient(m, 110, m + photoW, 110 + photoH);
+    grad.addColorStop(0, pageData.bg[0]);
+    grad.addColorStop(1, pageData.bg[1]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(m, 110, photoW, photoH);
+
+    drawMotif(ctx, pageData.motif, m, 110, photoW, photoH);
+
+    // Cornice sottile attorno alla foto
+    ctx.strokeStyle = "rgba(0,0,0,0.12)";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(m, 110, photoW, photoH);
+
+    // Didascalia tipografica sotto la foto
+    ctx.fillStyle = "#1e293b";
+    ctx.textAlign = "left";
+    ctx.font = "bold 46px Georgia, serif";
+    ctx.fillText(pageData.title, m, 1015);
+
+    ctx.fillStyle = "#475569";
+    ctx.font = "30px sans-serif";
+    ctx.fillText(pageData.caption, m, 1075);
+
+    // Numero pagina & nome libro
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "24px sans-serif";
+    ctx.fillText(bookTitle.toUpperCase(), m, 1195);
+    ctx.textAlign = "right";
+    ctx.fillText(`Pag. ${pageNum}`, w - m, 1195);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function drawMotif(ctx, motif, x, y, w, h) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  if (motif === "mountains") {
+    ctx.fillStyle = "rgba(255,255,255,0.16)";
+    ctx.beginPath();
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x + w * 0.28, y + h * 0.35);
+    ctx.lineTo(x + w * 0.55, y + h * 0.72);
+    ctx.lineTo(x + w * 0.78, y + h * 0.28);
+    ctx.lineTo(x + w, y + h);
+    ctx.closePath();
+    ctx.fill();
+  } else if (motif === "forest") {
+    for (let i = 0; i < 12; i++) {
+      const tx = x + (i / 11) * w;
+      const th = h * (0.35 + ((i * 37) % 30) / 100);
+      ctx.fillStyle = "rgba(0,0,0,0.22)";
+      ctx.beginPath();
+      ctx.moveTo(tx, y + h - th);
+      ctx.lineTo(tx - 55, y + h);
+      ctx.lineTo(tx + 55, y + h);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (motif === "sun" || motif === "neon") {
+    ctx.fillStyle = "rgba(255,255,255,0.25)";
+    ctx.beginPath();
+    ctx.arc(x + w * 0.5, y + h * 0.42, w * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (motif === "rings") {
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 8;
+    for (let r = 60; r <= 280; r += 55) {
+      ctx.beginPath();
+      ctx.arc(x + w * 0.5, y + h * 0.5, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (motif === "stars") {
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    for (let i = 0; i < 65; i++) {
+      const sx = x + ((i * 197) % w);
+      const sy = y + ((i * 313) % (h * 0.75));
+      ctx.beginPath();
+      ctx.arc(sx, sy, (i % 3) + 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (motif === "arch" || motif === "grid") {
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 5;
+    for (let gx = x + 60; gx < x + w; gx += 90) {
+      ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); ctx.stroke();
+    }
+    for (let gy = y + 60; gy < y + h; gy += 90) {
+      ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + w, gy); ctx.stroke();
+    }
+  } else if (motif === "waves" || motif === "lake") {
+    ctx.strokeStyle = "rgba(255,255,255,0.26)";
+    ctx.lineWidth = 6;
+    for (let wy = y + h * 0.45; wy < y + h; wy += 42) {
+      ctx.beginPath();
+      for (let wx = x; wx <= x + w; wx += 20) {
+        const dy = Math.sin((wx - x) * 0.025 + wy) * 14;
+        if (wx === x) ctx.moveTo(wx, wy + dy);
+        else ctx.lineTo(wx, wy + dy);
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function getPageTexture(book, pageIndex) {
+  if (pageIndex < 0 || pageIndex >= book.pages.length) {
+    return makeProceduralPageTexture({ title: "", caption: "", bg: ["#e2e8f0", "#cbd5e1"], motif: "minimal" }, pageIndex + 1, false, book.title);
+  }
+  const p = book.pages[pageIndex];
+  if (p.image) {
+    const tex = texLoader.load(p.image);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+  return makeProceduralPageTexture(p, pageIndex + 1, false, book.title);
+}
+
+// ============================================================================
+// 3. Setup Scena Three.js + WebXR Passthrough
+// ============================================================================
+const container = document.getElementById("canvas-container");
+const statusText = document.getElementById("status-text");
+const arBtn = document.getElementById("ar-btn");
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 30);
+camera.position.set(0, 1.38, 0.35);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x000000, 0); // Trasparente per Passthrough Quest 3!
+renderer.xr.enabled = true;
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+container.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.15, -0.75);
+controls.update();
+
+// Luci morbide da lettura naturale + rim light per esaltare la pelliccia PBR
+const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.15);
+scene.add(hemi);
+const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+dirLight.position.set(0.8, 2.4, 1.2);
+dirLight.castShadow = true;
+scene.add(dirLight);
+const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.65);
+rimLight.position.set(-1.2, 1.8, -1.4);
+scene.add(rimLight);
+
+// ============================================================================
+// 4. Libreria Fluttuante + Persistenza Posizione (localStorage + WebXR Anchors)
+// ============================================================================
+const STORAGE_KEY = "photobooks_layout_v1";
+const DEFAULT_READER_POSE = { pos: [0, 1.12, -0.56], rotY: 0 };
+
+const interactables = [];
+const physicalBooks = new Map(); // book.id -> { book, idx, group, mesh, defaultPos, defaultRotY }
+let openBookId = null;
+let selectedBookId = null;
+
+function getDefaultBookPose(idx, count) {
+  const spread = 0.30;
+  return {
+    pos: [(idx - (count - 1) / 2) * spread, 0.92, -0.78],
+    rotY: 0,
+  };
+}
+
+function buildPhysicalBooks() {
+  const count = BOOKS.length;
+  BOOKS.forEach((book, idx) => {
+    const pose = getDefaultBookPose(idx, count);
+    const group = new THREE.Group();
+    group.position.set(...pose.pos);
+    group.rotation.y = pose.rotY;
+
+    const bw = 0.22;
+    const bh = 0.29;
+    const bd = 0.028;
+
+    const coverTex = book.coverImage
+      ? texLoader.load(book.coverImage)
+      : makeProceduralPageTexture(book, 0, true, book.title);
+    coverTex.colorSpace = THREE.SRGBColorSpace;
+
+    const spineMat = new THREE.MeshStandardMaterial({ color: book.coverColor || 0x1e293b, roughness: 0.48 });
+    const paperEdgeMat = new THREE.MeshStandardMaterial({ color: 0xf1ede4, roughness: 0.85 });
+    const frontMat = new THREE.MeshStandardMaterial({ map: coverTex, roughness: 0.35 });
+
+    // Ordine facce BoxGeometry: +X (taglio), -X (dorso), +Y, -Y, +Z (fronte), -Z (retro)
+    // Ruotiamo -90° su X così il fotolibro giace piatto sul tavolo con la copertina rivolta verso l'alto
+    const bookMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(bw, bh, bd),
+      [paperEdgeMat, spineMat, paperEdgeMat, paperEdgeMat, frontMat, spineMat]
+    );
+    bookMesh.rotation.x = -Math.PI / 2;
+    bookMesh.position.y = bd / 2;
+    bookMesh.userData = { action: "physicalBook", bookIndex: idx, bookId: book.id };
+    group.add(bookMesh);
+
+    scene.add(group);
+    interactables.push(bookMesh);
+    physicalBooks.set(book.id, {
+      book,
+      idx,
+      group,
+      mesh: bookMesh,
+      defaultPos: pose.pos,
+      defaultRotY: pose.rotY,
+    });
+  });
+}
+
+// ============================================================================
+// 5. Lettore Fotolibro 3D Aperto con Pagine Sfoglia-Curva Realistiche
+// ============================================================================
+const readerGroup = new THREE.Group();
+readerGroup.position.set(0, 1.12, -0.56);
+readerGroup.rotation.x = -0.45; // Inclinazione ergonomica da lettura
+readerGroup.visible = false;
+scene.add(readerGroup);
+
+const PAGE_W = 0.24;
+const PAGE_H = 0.30;
+const PAGE_SEG_X = 24; // Suddivisione per curvare la carta in 3D durante lo sfoglio
+
+let currentBook = null;
+let currentSpread = 0; // 0 => pagine 0-1, 1 => pagine 2-3, ecc.
+let flipAnim = null;   // { dir: +1|-1, progress: 0..1 }
+
+// Elementi statici del libro aperto
+const openLeftCover = new THREE.Mesh(
+  new THREE.BoxGeometry(PAGE_W + 0.015, PAGE_H + 0.018, 0.008),
+  new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 })
+);
+openLeftCover.position.set(-PAGE_W / 2 - 0.006, 0, -0.01);
+readerGroup.add(openLeftCover);
+
+const openRightCover = new THREE.Mesh(
+  new THREE.BoxGeometry(PAGE_W + 0.015, PAGE_H + 0.018, 0.008),
+  new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 })
+);
+openRightCover.position.set(PAGE_W / 2 + 0.006, 0, -0.01);
+readerGroup.add(openRightCover);
+
+// Blocchi spessore pagine sotto sinistra/destra
+const leftStack = new THREE.Mesh(
+  new THREE.BoxGeometry(PAGE_W, PAGE_H, 0.008),
+  new THREE.MeshStandardMaterial({ color: 0xefeae0, roughness: 0.85 })
+);
+leftStack.position.set(-PAGE_W / 2 - 0.002, 0, -0.003);
+readerGroup.add(leftStack);
+
+const rightStack = new THREE.Mesh(
+  new THREE.BoxGeometry(PAGE_W, PAGE_H, 0.008),
+  new THREE.MeshStandardMaterial({ color: 0xefeae0, roughness: 0.85 })
+);
+rightStack.position.set(PAGE_W / 2 + 0.002, 0, -0.003);
+readerGroup.add(rightStack);
+
+// Pagine visibili sinistra e destra
+const leftPageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45 });
+const leftPageMesh = new THREE.Mesh(new THREE.PlaneGeometry(PAGE_W, PAGE_H), leftPageMat);
+leftPageMesh.position.set(-PAGE_W / 2 - 0.002, 0, 0.002);
+leftPageMesh.userData = { action: "prevPage" };
+readerGroup.add(leftPageMesh);
+interactables.push(leftPageMesh);
+
+const rightPageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45 });
+const rightPageMesh = new THREE.Mesh(new THREE.PlaneGeometry(PAGE_W, PAGE_H), rightPageMat);
+rightPageMesh.position.set(PAGE_W / 2 + 0.002, 0, 0.002);
+rightPageMesh.userData = { action: "nextPage" };
+readerGroup.add(rightPageMesh);
+interactables.push(rightPageMesh);
+
+// Pagina animata con curvatura reale (fronte + retro)
+const flipPivot = new THREE.Group();
+flipPivot.position.set(0, 0, 0.003);
+flipPivot.visible = false;
+readerGroup.add(flipPivot);
+
+function createCurvablePageGeo() {
+  const geo = new THREE.PlaneGeometry(PAGE_W, PAGE_H, PAGE_SEG_X, 1);
+  // Sposta il perno dal centro al bordo sinistro (la rilegatura x=0)
+  geo.translate(PAGE_W / 2, 0, 0);
+  return geo;
+}
+
+const flipFrontGeo = createCurvablePageGeo();
+const flipBackGeo = createCurvablePageGeo();
+const flipFrontOrig = flipFrontGeo.attributes.position.array.slice();
+
+const flipFrontMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42, side: THREE.FrontSide });
+const flipBackMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42, side: THREE.BackSide });
+
+const flipFrontMesh = new THREE.Mesh(flipFrontGeo, flipFrontMat);
+const flipBackMesh = new THREE.Mesh(flipBackGeo, flipBackMat);
+flipPivot.add(flipFrontMesh);
+flipPivot.add(flipBackMesh);
+
+function applyPageCurl(progress) {
+  // progress: 0 (a destra) -> 1 (a sinistra)
+  const angle = -progress * Math.PI;
+  const bendStrength = Math.sin(progress * Math.PI) * 0.055; // Arco morbido della carta
+
+  for (const geo of [flipFrontGeo, flipBackGeo]) {
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const ox = flipFrontOrig[i * 3];
+      const oy = flipFrontOrig[i * 3 + 1];
+      const u = ox / PAGE_W; // 0 vicino al dorso, 1 sul bordo esterno
+
+      // Curvatura naturale della carta durante la rotazione
+      const localAngle = angle * (0.85 + 0.15 * u);
+      const nx = Math.cos(localAngle) * ox;
+      const nz = -Math.sin(localAngle) * ox + Math.sin(u * Math.PI) * bendStrength;
+      pos.setXYZ(i, nx, oy, nz);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
+}
+
+// Bottoni 3D sotto il libro (Prec / Libreria / Succ / Sposta)
+function makeActionButton(label, x, y, z, action, width = 0.14, color = 0x1e293b) {
+  const c = document.createElement("canvas");
+  c.width = Math.round(256 * (width / 0.14));
+  c.height = 80;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = action.startsWith("grab") ? "#f59e0b" : "#38bdf8";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "bold 28px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, c.width / 2, c.height / 2);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshBasicMaterial({ map: tex });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, 0.044, 0.012), [
+    new THREE.MeshBasicMaterial({ color }),
+    new THREE.MeshBasicMaterial({ color }),
+    new THREE.MeshBasicMaterial({ color }),
+    new THREE.MeshBasicMaterial({ color }),
+    mat,
+    new THREE.MeshBasicMaterial({ color }),
+  ]);
+  mesh.position.set(x, y, z);
+  mesh.userData = { action };
+  interactables.push(mesh);
+  return mesh;
+}
+
+readerGroup.add(makeActionButton("‹ Prec", -0.23, -PAGE_H / 2 - 0.055, 0.005, "prevPage", 0.12));
+readerGroup.add(makeActionButton("Chiudi", -0.08, -PAGE_H / 2 - 0.055, 0.005, "closeBook", 0.14));
+readerGroup.add(makeActionButton("✋ Sposta", 0.08, -PAGE_H / 2 - 0.055, 0.005, "grabReader", 0.15));
+readerGroup.add(makeActionButton("Succ ›", 0.23, -PAGE_H / 2 - 0.055, 0.005, "nextPage", 0.12));
+
+function refreshSpreadTextures() {
+  if (!currentBook) return;
+  const leftIdx = currentSpread * 2 - 1;
+  const rightIdx = currentSpread * 2;
+  leftPageMat.map = leftIdx >= 0
+    ? getPageTexture(currentBook, leftIdx)
+    : makeProceduralPageTexture(currentBook, 0, true, currentBook.title);
+  leftPageMat.needsUpdate = true;
+
+  rightPageMat.map = rightIdx < currentBook.pages.length
+    ? getPageTexture(currentBook, rightIdx)
+    : makeProceduralPageTexture({ title: "Fine Fotolibro", caption: "Torna alla libreria per sceglierne un altro", bg: ["#0f172a", "#334155"], motif: "minimal" }, rightIdx + 1, false, currentBook.title);
+  rightPageMat.needsUpdate = true;
+
+  const col = new THREE.Color(currentBook.coverColor || "#1e293b");
+  openLeftCover.material.color.copy(col);
+  openRightCover.material.color.copy(col);
+}
+
+function openBook(idx) {
+  if (openBookId && physicalBooks.has(openBookId)) {
+    physicalBooks.get(openBookId).group.visible = true;
+  }
+  currentBook = BOOKS[idx];
+  openBookId = currentBook.id;
+  selectedBookId = currentBook.id;
+  const entry = physicalBooks.get(openBookId);
+  if (entry) {
+    entry.group.visible = false;
+    const saved = readSavedLayout();
+    if (!saved.reader) {
+      readerGroup.position.set(
+        entry.group.position.x,
+        Math.max(entry.group.position.y + 0.24, 1.05),
+        entry.group.position.z + 0.06
+      );
+      readerGroup.rotation.y = entry.group.rotation.y;
+    }
+  }
+  currentSpread = 0;
+  flipAnim = null;
+  flipPivot.visible = false;
+  refreshSpreadTextures();
+  readerGroup.visible = true;
+  statusText.textContent = `Stai sfogliando "${currentBook.title}". Tocca le pagine per girare o premi Chiudi per rimetterlo sul tavolo.`;
+}
+
+function closeBook() {
+  readerGroup.visible = false;
+  if (openBookId && physicalBooks.has(openBookId)) {
+    physicalBooks.get(openBookId).group.visible = true;
+  }
+  openBookId = null;
+  currentBook = null;
+  statusText.textContent = "Fotolibro rimesso sul tavolo. Prendine uno per sfogliarlo o spostalo col Grip/trascinamento.";
+}
+
+function triggerFlip(dir) {
+  if (!currentBook || flipAnim) return;
+  const maxSpread = Math.ceil(currentBook.pages.length / 2);
+  if (dir > 0 && currentSpread >= maxSpread) return;
+  if (dir < 0 && currentSpread <= 0) return;
+
+  if (dir > 0) {
+    // Sfoglia avanti: pagina attuale destra -> pagina successiva sinistra
+    const frontIdx = currentSpread * 2;
+    const backIdx = currentSpread * 2 + 1;
+    flipFrontMat.map = getPageTexture(currentBook, frontIdx);
+    flipBackMat.map = getPageTexture(currentBook, backIdx);
+    flipFrontMat.needsUpdate = true;
+    flipBackMat.needsUpdate = true;
+
+    // La pagina destra sottostante mostra gia' lo spread successivo
+    const nextRightIdx = (currentSpread + 1) * 2;
+    rightPageMat.map = nextRightIdx < currentBook.pages.length
+      ? getPageTexture(currentBook, nextRightIdx)
+      : makeProceduralPageTexture({ title: "Fine Fotolibro", caption: "Torna alla libreria", bg: ["#0f172a", "#334155"], motif: "minimal" }, nextRightIdx + 1, false, currentBook.title);
+    rightPageMat.needsUpdate = true;
+
+    flipAnim = { dir: 1, progress: 0 };
+  } else {
+    // Sfoglia indietro
+    const prevRightIdx = (currentSpread - 1) * 2;
+    const prevLeftIdx = (currentSpread - 1) * 2 - 1;
+    flipFrontMat.map = getPageTexture(currentBook, prevRightIdx);
+    flipBackMat.map = getPageTexture(currentBook, prevRightIdx + 1);
+    flipFrontMat.needsUpdate = true;
+    flipBackMat.needsUpdate = true;
+
+    leftPageMat.map = prevLeftIdx >= 0
+      ? getPageTexture(currentBook, prevLeftIdx)
+      : makeProceduralPageTexture(currentBook, 0, true, currentBook.title);
+    leftPageMat.needsUpdate = true;
+
+    flipAnim = { dir: -1, progress: 1 };
+  }
+  flipPivot.visible = true;
+  applyPageCurl(flipAnim.progress);
+}
+
+// ============================================================================
+// 6. Controller + Hand Tracking + Grab & Persistenza Spaziale
+// ============================================================================
+const raycaster = new THREE.Raycaster();
+const tempMatrix = new THREE.Matrix4();
+const tempVec = new THREE.Vector3();
+const tempQuat = new THREE.Quaternion();
+const tempEuler = new THREE.Euler(0, 0, 0, "YXZ");
+const handModelFactory = new XRHandModelFactory();
+const controllerModelFactory = new XRControllerModelFactory();
+
+const controllers = [];
+const hands = [];
+const pointerDots = [];
+
+// Stato presa e spostamento
+let grabState = null; // { group, key, controller, offsetPos, startCtrlYaw, startGroupYaw }
+const anchors = {};
+const pendingAnchorSaves = new Set(); // coda di chiavi da ancorare persistentemente su Quest 3
+let pendingAnchorRestore = false;
+let roomRelApplied = false;
+
+function readSavedLayout() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+  } catch (_) {
+    return {};
+  }
+}
+
+let serverSyncTimer = null;
+function persistLayoutData(data) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch (_) {}
+  clearTimeout(serverSyncTimer);
+  serverSyncTimer = setTimeout(() => {
+    fetch("./api/layout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    }).catch(() => {});
+  }, 250);
+}
+
+function getRoomFrame() {
+  if (!roomPlanes.length) return null;
+  let floor = roomPlanes.find((p) => p.semanticLabel === "floor");
+  if (!floor) {
+    const horiz = roomPlanes.filter((p) => p.orientation === "horizontal");
+    if (horiz.length) {
+      horiz.sort((a, b) => a.pos.y - b.pos.y);
+      floor = horiz[0];
+    }
+  }
+  if (!floor) return null;
+  const walls = roomPlanes.filter((p) => p.orientation === "vertical");
+  walls.sort((a, b) => (b.area || 0) - (a.area || 0));
+  const yaw = walls.length ? walls[0].yaw : floor.yaw;
+  return { origin: floor.pos, yaw };
+}
+
+function toRoomRel(posArr, rotY) {
+  const rf = getRoomFrame();
+  if (!rf) return null;
+  const dx = posArr[0] - rf.origin.x;
+  const dy = posArr[1] - rf.origin.y;
+  const dz = posArr[2] - rf.origin.z;
+  const c = Math.cos(-rf.yaw);
+  const s = Math.sin(-rf.yaw);
+  return {
+    pos: [dx * c + dz * s, dy, -dx * s + dz * c],
+    rotY: rotY - rf.yaw,
+  };
+}
+
+function fromRoomRel(rel) {
+  const rf = getRoomFrame();
+  if (!rf || !rel || !Array.isArray(rel.pos)) return null;
+  const [rx, ry, rz] = rel.pos;
+  const c = Math.cos(rf.yaw);
+  const s = Math.sin(rf.yaw);
+  return {
+    pos: [rf.origin.x + rx * c + rz * s, rf.origin.y + ry, rf.origin.z - rx * s + rz * c],
+    rotY: (rel.rotY || 0) + rf.yaw,
+  };
+}
+
+function applyRoomRelativeLayout() {
+  if (roomRelApplied) return;
+  const rf = getRoomFrame();
+  if (!rf) return;
+  roomRelApplied = true;
+  const data = readSavedLayout();
+  let restored = 0;
+
+  const applyOne = (key, entryData) => {
+    if (!entryData || !entryData.roomRel || anchors[key]) return;
+    const grp = getGroupByKey(key);
+    if (!grp) return;
+    const world = fromRoomRel(entryData.roomRel);
+    if (world) {
+      grp.position.fromArray(world.pos);
+      grp.rotation.y = world.rotY;
+      restored++;
+    }
+  };
+
+  applyOne("reader", data.reader);
+  applyOne("koala", data.koala);
+  applyOne("catalog", data.catalog);
+  for (const id of physicalBooks.keys()) applyOne(`book:${id}`, data[`book:${id}`]);
+  if (data.assets) {
+    for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
+  }
+  if (restored > 0) {
+    statusText.textContent = `Stanza riconosciuta! Ripristinati ${restored} oggetti nella tua scansione fisica.`;
+  }
+}
+
+function saveLayout(key) {
+  const data = readSavedLayout();
+  const grp = getGroupByKey(key);
+  if (!grp) return;
+  const posArr = grp.position.toArray();
+  const roomRel = toRoomRel(posArr, grp.rotation.y);
+  data[key] = {
+    pos: posArr,
+    rotY: grp.rotation.y,
+    ...(roomRel ? { roomRel } : {}),
+  };
+  persistLayoutData(data);
+  pendingAnchorSaves.add(key);
+  statusText.textContent = "Posizione salvata! Rimarrà qui anche alla prossima apertura.";
+}
+
+function saveEntireRoom() {
+  const data = readSavedLayout();
+  data.assets = data.assets || {};
+  const saveKey = (k) => {
+    const grp = getGroupByKey(k);
+    if (!grp) return;
+    const posArr = grp.position.toArray();
+    const roomRel = toRoomRel(posArr, grp.rotation.y);
+    data[k] = { pos: posArr, rotY: grp.rotation.y, ...(roomRel ? { roomRel } : {}) };
+    pendingAnchorSaves.add(k);
+  };
+  saveKey("reader");
+  saveKey("koala");
+  saveKey("catalog");
+  for (const id of physicalBooks.keys()) saveKey(`book:${id}`);
+  for (const [id, entry] of placedAssets.entries()) {
+    const posArr = entry.group.position.toArray();
+    const roomRel = toRoomRel(posArr, entry.group.rotation.y);
+    data.assets[id] = {
+      pos: posArr,
+      rotY: entry.group.rotation.y,
+      scale: entry.scaleFactor,
+      ...(roomRel ? { roomRel } : {}),
+    };
+    pendingAnchorSaves.add(`asset:${id}`);
+  }
+  persistLayoutData(data);
+  statusText.textContent = "✅ Stanza salvata! (Ancore Quest 3 + file locale + backup Drive)";
+}
+
+function loadLayout() {
+  const data = readSavedLayout();
+  if (data.reader && Array.isArray(data.reader.pos)) {
+    readerGroup.position.fromArray(data.reader.pos);
+    readerGroup.rotation.y = data.reader.rotY || 0;
+  }
+  if (data.koala && Array.isArray(data.koala.pos)) {
+    koala.group.position.fromArray(data.koala.pos);
+    koala.group.rotation.y = data.koala.rotY || 0;
+  }
+  if (data.catalog && Array.isArray(data.catalog.pos)) {
+    catalogGroup.position.fromArray(data.catalog.pos);
+    catalogGroup.rotation.y = data.catalog.rotY || 0;
+  }
+  for (const [id, entry] of physicalBooks.entries()) {
+    const saved = data[`book:${id}`];
+    if (saved && Array.isArray(saved.pos)) {
+      entry.group.position.fromArray(saved.pos);
+      entry.group.rotation.y = saved.rotY || 0;
+    }
+  }
+}
+
+async function resetLayout() {
+  closeBook();
+  readerGroup.position.set(...DEFAULT_READER_POSE.pos);
+  readerGroup.rotation.set(-0.45, DEFAULT_READER_POSE.rotY, 0);
+  for (const entry of physicalBooks.values()) {
+    entry.group.position.set(...entry.defaultPos);
+    entry.group.rotation.set(0, entry.defaultRotY, 0);
+    entry.group.visible = true;
+  }
+
+  const session = renderer.xr.getSession();
+  const data = readSavedLayout();
+  koalaHugMode = "none";
+  koala.group.position.set(...DEFAULT_KOALA_POSE.pos);
+  koala.group.rotation.set(0, DEFAULT_KOALA_POSE.rotY, 0);
+  const anchorKeys = [
+    "reader", "koala", "catalog",
+    ...Array.from(physicalBooks.keys()).map((id) => `book:${id}`),
+    ...Array.from(placedAssets.keys()).map((id) => `asset:${id}`),
+  ];
+  if (session && typeof session.deletePersistentAnchor === "function") {
+    for (const k of anchorKeys) {
+      if (data.anchors && data.anchors[k]) {
+        try { await session.deletePersistentAnchor(data.anchors[k]); } catch (_) {}
+      }
+      if (anchors[k]) {
+        try { anchors[k].delete(); } catch (_) {}
+        anchors[k] = null;
+      }
+    }
+  }
+  try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+  fetch("./api/layout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }).catch(() => {});
+  statusText.textContent = "Posizione fotolibri ripristinata sul tavolo davanti a te.";
+}
+
+function getYaw(obj) {
+  obj.getWorldQuaternion(tempQuat);
+  tempEuler.setFromQuaternion(tempQuat, "YXZ");
+  return tempEuler.y;
+}
+
+// ============================================================================
+// 6B. Gestione Oggetti 3D (.glb da MyDrive/Asset/) nella Stanza
+// ============================================================================
+const gltfLoader = new GLTFLoader();
+let ASSET_CATALOG = [];
+const placedAssets = new Map(); // id -> { def, group, scaleFactor }
+let selectedAssetId = null;
+
+const selectionBox = new THREE.BoxHelper(new THREE.Object3D(), 0x38bdf8);
+selectionBox.visible = false;
+scene.add(selectionBox);
+
+function updateSelectionBox() {
+  if (selectedAssetId && placedAssets.has(selectedAssetId)) {
+    selectionBox.setFromObject(placedAssets.get(selectedAssetId).group);
+    selectionBox.visible = true;
+  } else {
+    selectionBox.visible = false;
+  }
+}
+
+const catalogGroup = new THREE.Group();
+catalogGroup.position.set(-0.78, 1.25, -0.78);
+catalogGroup.rotation.y = 0.42;
+scene.add(catalogGroup);
+
+function buildCatalogPanel() {
+  // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione in Passthrough
+  const panelBg = new THREE.Mesh(
+    new THREE.BoxGeometry(0.46, 0.96, 0.012),
+    new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.86 })
+  );
+  panelBg.position.set(0, -0.10, 0);
+  catalogGroup.add(panelBg);
+
+  // Titolo
+  const titleC = document.createElement("canvas");
+  titleC.width = 512; titleC.height = 72;
+  const tctx = titleC.getContext("2d");
+  tctx.fillStyle = "#0f172a"; tctx.fillRect(0, 0, 512, 72);
+  tctx.fillStyle = "#7dd3fc"; tctx.font = "bold 32px sans-serif"; tctx.textAlign = "center"; tctx.textBaseline = "middle";
+  tctx.fillText("I Tuoi Oggetti 3D (9)", 256, 36);
+  const titleTex = new THREE.CanvasTexture(titleC);
+  titleTex.colorSpace = THREE.SRGBColorSpace;
+  const titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.058), new THREE.MeshBasicMaterial({ map: titleTex }));
+  titleMesh.position.set(0, 0.32, 0.008);
+  catalogGroup.add(titleMesh);
+
+  // 9 bottoni in griglia 2x5
+  ASSET_CATALOG.forEach((asset, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const bx = col === 0 ? -0.105 : 0.105;
+    const by = 0.235 - row * 0.064;
+    const btn = makeActionButton(asset.label, bx, by, 0.010, "toggleAsset", 0.195);
+    btn.userData.assetId = asset.id;
+    catalogGroup.add(btn);
+  });
+
+  // Riga gestione oggetti
+  catalogGroup.add(makeActionButton("✦ Carica Tutti", -0.105, -0.105, 0.010, "spawnAllAssets", 0.195));
+  catalogGroup.add(makeActionButton("🗑 Rimuovi", 0.105, -0.105, 0.010, "removeSelected", 0.195));
+  catalogGroup.add(makeActionButton("Scala −", -0.105, -0.172, 0.010, "scaleDown", 0.195));
+  catalogGroup.add(makeActionButton("Scala +", 0.105, -0.172, 0.010, "scaleUp", 0.195));
+
+  // Controlli spostamento 3D in Passthrough (Sinistra, Avanti, Indietro, Destra)
+  catalogGroup.add(makeActionButton("← Sin", -0.156, -0.252, 0.010, "moveLeft", 0.096));
+  catalogGroup.add(makeActionButton("Avanti", -0.052, -0.252, 0.010, "moveFwd", 0.096));
+  catalogGroup.add(makeActionButton("Indietro", 0.052, -0.252, 0.010, "moveBack", 0.096));
+  catalogGroup.add(makeActionButton("Des →", 0.156, -0.252, 0.010, "moveRight", 0.096));
+
+  // Controlli altezza e rotazione (Su, Giù, Ruota Sx, Ruota Dx)
+  catalogGroup.add(makeActionButton("↑ Su", -0.156, -0.320, 0.010, "moveUp", 0.096));
+  catalogGroup.add(makeActionButton("↓ Giù", -0.052, -0.320, 0.010, "moveDown", 0.096));
+  catalogGroup.add(makeActionButton("⟲ Ruota", 0.052, -0.320, 0.010, "rotLeft", 0.096));
+  catalogGroup.add(makeActionButton("⟳ Ruota", 0.156, -0.320, 0.010, "rotRight", 0.096));
+
+  // Azioni rapide Koala + Menu + Salva Stanza + Reset
+  catalogGroup.add(makeActionButton("🐨 Koala", -0.105, -0.398, 0.010, "toggleKoalaHug", 0.195));
+  catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.398, 0.010, "grabCatalog", 0.195));
+  catalogGroup.add(makeActionButton("💾 Salva Stanza", -0.105, -0.470, 0.010, "saveRoom", 0.195));
+  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.470, 0.010, "resetPose", 0.195));
+}
+
+function getGroupByKey(key) {
+  if (key === "reader") return readerGroup;
+  if (key === "catalog") return catalogGroup;
+  if (key === "koala") return koala.group;
+  if (key.startsWith("book:")) return physicalBooks.get(key.slice(5))?.group || null;
+  if (key.startsWith("asset:")) {
+    const entry = placedAssets.get(key.slice(6));
+    return entry ? entry.group : null;
+  }
+  return null;
+}
+
+function saveAssetPose(id) {
+  const entry = placedAssets.get(id);
+  if (!entry) return;
+  const data = readSavedLayout();
+  data.assets = data.assets || {};
+  const posArr = entry.group.position.toArray();
+  const roomRel = toRoomRel(posArr, entry.group.rotation.y);
+  data.assets[id] = {
+    pos: posArr,
+    rotY: entry.group.rotation.y,
+    scale: entry.scaleFactor,
+    ...(roomRel ? { roomRel } : {}),
+  };
+  persistLayoutData(data);
+  pendingAnchorSaves.add(`asset:${id}`);
+}
+
+function removeAsset(id) {
+  const entry = placedAssets.get(id);
+  if (!entry) return;
+  scene.remove(entry.group);
+  for (let i = interactables.length - 1; i >= 0; i--) {
+    if (interactables[i].userData && interactables[i].userData.assetId === id) {
+      interactables.splice(i, 1);
+    }
+  }
+  placedAssets.delete(id);
+  if (selectedAssetId === id) selectedAssetId = null;
+  const data = readSavedLayout();
+  if (data.assets) { delete data.assets[id]; }
+  if (data.anchors) { delete data.anchors[`asset:${id}`]; }
+  persistLayoutData(data);
+  statusText.textContent = `Rimosso ${entry.def.label}.`;
+}
+
+function scaleSelectedAsset(factor) {
+  if (!selectedAssetId || !placedAssets.has(selectedAssetId)) {
+    statusText.textContent = "Tocca o sposta prima un oggetto 3D per ridimensionarlo.";
+    return;
+  }
+  const entry = placedAssets.get(selectedAssetId);
+  entry.scaleFactor = Math.max(0.25, Math.min(4.0, entry.scaleFactor * factor));
+  entry.group.scale.setScalar(entry.baseScale * entry.scaleFactor);
+  saveAssetPose(selectedAssetId);
+  statusText.textContent = `Scala ${entry.def.label}: ${Math.round(entry.scaleFactor * 100)}%`;
+}
+
+function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
+  if (placedAssets.has(assetDef.id)) {
+    selectedAssetId = assetDef.id;
+    statusText.textContent = `Selezionato "${assetDef.label}". Trascinalo dove vuoi nella stanza.`;
+    return Promise.resolve(placedAssets.get(assetDef.id));
+  }
+  statusText.textContent = `Caricamento ${assetDef.label}...`;
+  return new Promise((resolve) => {
+    gltfLoader.load(
+      assetDef.file,
+      (gltf) => {
+        const root = gltf.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+        const baseScale = (assetDef.size || 0.45) / maxDim;
+
+        // Centra il modello sul proprio pivot
+        root.position.sub(center);
+
+        const wrapper = new THREE.Group();
+        wrapper.add(root);
+        const scaleFactor = savedPose && savedPose.scale ? savedPose.scale : 1.0;
+        wrapper.scale.setScalar(baseScale * scaleFactor);
+
+        if (savedPose && Array.isArray(savedPose.pos)) {
+          wrapper.position.fromArray(savedPose.pos);
+          wrapper.rotation.y = savedPose.rotY || 0;
+        } else {
+          // Disponi ad arco comodo davanti all'utente se nuovi
+          const angle = ((indexOffset % 5) - 2) * 0.32;
+          const rowY = indexOffset >= 5 ? 1.52 : 1.15;
+          wrapper.position.set(Math.sin(angle) * 0.95, rowY, -0.85 - Math.cos(angle) * 0.25);
+          wrapper.rotation.y = -angle;
+        }
+
+        wrapper.traverse((child) => {
+          if (child.isMesh) {
+            child.userData = { action: "grabAsset", assetId: assetDef.id };
+            interactables.push(child);
+          }
+        });
+
+        scene.add(wrapper);
+        placedAssets.set(assetDef.id, { def: assetDef, group: wrapper, baseScale, scaleFactor });
+        selectedAssetId = assetDef.id;
+        if (!savedPose) saveAssetPose(assetDef.id);
+        statusText.textContent = `${assetDef.label} pronto! Afferralo per posizionarlo nella stanza.`;
+        resolve(placedAssets.get(assetDef.id));
+      },
+      undefined,
+      (err) => {
+        console.error("GLB load error", assetDef.file, err);
+        statusText.textContent = `Errore caricando ${assetDef.label}.`;
+        resolve(null);
+      }
+    );
+  });
+}
+
+async function spawnAllAssets() {
+  for (let i = 0; i < ASSET_CATALOG.length; i++) {
+    await spawnAsset(ASSET_CATALOG[i], null, i);
+  }
+  statusText.textContent = "Tutti i 9 oggetti caricati! Afferrali per posizionarli nella stanza.";
+}
+
+function startGrab(key, controller) {
+  const group = getGroupByKey(key);
+  if (!group) return;
+  if (key.startsWith("asset:")) selectedAssetId = key.slice(6);
+  const ctrlPos = new THREE.Vector3();
+  controller.getWorldPosition(ctrlPos);
+  grabState = {
+    group,
+    key,
+    controller,
+    offsetPos: group.position.clone().sub(ctrlPos),
+    startCtrlYaw: getYaw(controller),
+    startGroupYaw: group.rotation.y,
+  };
+  statusText.textContent = "Spostamento attivo: rilascia per salvare la posizione.";
+}
+
+function endGrab(controller) {
+  if (!grabState || (controller && grabState.controller !== controller)) return;
+  const key = grabState.key;
+  const grp = grabState.group;
+  grabState = null;
+  snapToRoomSurface(grp, key);
+  if (key.startsWith("asset:")) {
+    saveAssetPose(key.slice(6));
+  } else {
+    saveLayout(key);
+  }
+}
+
+function handleAction(hitObj, sourceController = null) {
+  if (!hitObj) return;
+  const { action, bookIndex, bookId, assetId } = hitObj.userData || {};
+  if (action === "physicalBook") openBook(bookIndex);
+  else if (action === "koala" || action === "toggleKoalaHug") toggleKoalaHug();
+  else if (action === "nextPage" && readerGroup.visible) triggerFlip(1);
+  else if (action === "prevPage" && readerGroup.visible) triggerFlip(-1);
+  else if ((action === "closeBook" || action === "backToShelf") && readerGroup.visible) closeBook();
+  else if (action === "resetPose") resetLayout();
+  else if (action === "saveRoom") saveEntireRoom();
+  else if (action === "grabReader" && sourceController) startGrab("reader", sourceController);
+  else if (action === "grabCatalog" && sourceController) startGrab("catalog", sourceController);
+  else if (action === "grabAsset") {
+    selectedAssetId = assetId;
+    if (sourceController) startGrab(`asset:${assetId}`, sourceController);
+    else statusText.textContent = `Selezionato "${placedAssets.get(assetId)?.def.label || assetId}". Usa Scala -/+ o Grip per spostarlo.`;
+  }
+  else if (action === "toggleAsset") {
+    const def = ASSET_CATALOG.find((a) => a.id === assetId);
+    if (def) {
+      if (placedAssets.has(assetId) && selectedAssetId === assetId) removeAsset(assetId);
+      else spawnAsset(def, null, placedAssets.size);
+    }
+  }
+  else if (action === "spawnAllAssets") spawnAllAssets();
+  else if (action === "scaleUp") scaleSelectedAsset(1.18);
+  else if (action === "scaleDown") scaleSelectedAsset(0.85);
+  else if (action === "removeSelected" && selectedAssetId) removeAsset(selectedAssetId);
+  else if (action === "moveLeft") moveSelected(-0.08, 0, 0);
+  else if (action === "moveRight") moveSelected(0.08, 0, 0);
+  else if (action === "moveUp") moveSelected(0, 0.08, 0);
+  else if (action === "moveDown") moveSelected(0, -0.08, 0);
+  else if (action === "moveFwd") moveSelected(0, 0, -0.08);
+  else if (action === "moveBack") moveSelected(0, 0, 0.08);
+  else if (action === "rotLeft") moveSelected(0, 0, 0, 0.25);
+  else if (action === "rotRight") moveSelected(0, 0, 0, -0.25);
+}
+
+for (let i = 0; i < 2; i++) {
+  const controller = renderer.xr.getController(i);
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -2.5)]);
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65 }));
+  controller.add(line);
+  scene.add(controller);
+
+  const grip = renderer.xr.getControllerGrip(i);
+  grip.add(controllerModelFactory.createControllerModel(grip));
+  scene.add(grip);
+
+  controller.addEventListener("selectstart", () => {
+    tempMatrix.identity().extractRotation(controller.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+    const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+    const hits = raycaster.intersectObjects(activeTargets, false);
+    if (hits.length > 0) handleAction(hits[0].object, controller);
+  });
+
+  controller.addEventListener("selectend", () => endGrab(controller));
+
+  // Tasto Grip (Squeeze) sui controller Quest: afferra l'oggetto puntato oppure libreria/libro!
+  controller.addEventListener("squeezestart", () => {
+    tempMatrix.identity().extractRotation(controller.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+    const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+    const hits = raycaster.intersectObjects(activeTargets, false);
+    if (hits.length > 0 && hits[0].object.userData?.action === "grabAsset") {
+      startGrab(`asset:${hits[0].object.userData.assetId}`, controller);
+    } else if (hits.length > 0 && hits[0].object.userData?.action === "koala") {
+      koalaHugMode = "none";
+      startGrab("koala", controller);
+    } else if (hits.length > 0 && hits[0].object.userData?.action === "physicalBook") {
+      selectedBookId = hits[0].object.userData.bookId;
+      startGrab(`book:${selectedBookId}`, controller);
+    } else if (selectedAssetId && placedAssets.has(selectedAssetId)) {
+      startGrab(`asset:${selectedAssetId}`, controller);
+    } else if (readerGroup.visible) {
+      startGrab("reader", controller);
+    } else if (selectedBookId && physicalBooks.has(selectedBookId)) {
+      startGrab(`book:${selectedBookId}`, controller);
+    }
+  });
+  controller.addEventListener("squeezeend", () => endGrab(controller));
+
+  controllers.push(controller);
+
+  // Hand tracking visivo
+  const hand = renderer.xr.getHand(i);
+  hand.add(handModelFactory.createHandModel(hand, "mesh"));
+  scene.add(hand);
+  hands.push(hand);
+
+  const dot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.008, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+  );
+  dot.visible = false;
+  scene.add(dot);
+  pointerDots.push(dot);
+}
+
+function isGroupVisible(obj) {
+  let cur = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+// Tocco diretto col dito indice + Gestione Mani 1-dito (sposta) e 2-mani (ruota/scala) in AR
+let touchCooldown = 0;
+const handPinch = [
+  { active: false, pos: new THREE.Vector3() },
+  { active: false, pos: new THREE.Vector3() },
+];
+let handGrab = null; // { key, group, handIdx, offset, twoHand: false, startAngle, startDist, startRotY, startScale }
+
+function findGrabTargetAt(pos) {
+  const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+  const box = new THREE.Box3();
+  for (const target of activeTargets) {
+    const act = target.userData?.action;
+    if (act === "grabAsset" || act === "physicalBook" || act === "koala" || act === "grabReader" || act === "grabCatalog") {
+      box.setFromObject(target).expandByScalar(0.09);
+      if (box.containsPoint(pos)) {
+        if (act === "grabAsset") return `asset:${target.userData.assetId}`;
+        if (act === "physicalBook") return `book:${target.userData.bookId}`;
+        if (act === "koala") return "koala";
+        return act.replace("grab", "").toLowerCase();
+      }
+    }
+  }
+  return null;
+}
+
+function updateHandGestures(dt) {
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+
+  for (let i = 0; i < 2; i++) {
+    const hand = hands[i];
+    const thumb = hand.joints && hand.joints["thumb-tip"];
+    const index = hand.joints && hand.joints["index-finger-tip"];
+    if (!thumb || !index) { handPinch[i].active = false; continue; }
+    thumb.getWorldPosition(pA);
+    index.getWorldPosition(pB);
+    if (pA.lengthSq() === 0 || pB.lengthSq() === 0) { handPinch[i].active = false; continue; }
+
+    const d = pA.distanceTo(pB);
+    handPinch[i].pos.copy(pA).add(pB).multiplyScalar(0.5);
+    if (!handPinch[i].active && d < 0.032) handPinch[i].active = true;
+    else if (handPinch[i].active && d > 0.052) handPinch[i].active = false;
+  }
+
+  const p0 = handPinch[0].active;
+  const p1 = handPinch[1].active;
+
+  if (p0 && p1) {
+    // 2 mani che pizzicano: RUOTA e SCALA l'oggetto afferrato o selezionato!
+    const key = handGrab ? handGrab.key : (selectedAssetId && placedAssets.has(selectedAssetId) ? `asset:${selectedAssetId}` : null);
+    const grp = key ? getGroupByKey(key) : null;
+    if (grp) {
+      const dx = handPinch[1].pos.x - handPinch[0].pos.x;
+      const dz = handPinch[1].pos.z - handPinch[0].pos.z;
+      const curAngle = Math.atan2(dz, dx);
+      const curDist = Math.max(handPinch[0].pos.distanceTo(handPinch[1].pos), 0.05);
+
+      if (!handGrab || !handGrab.twoHand || handGrab.key !== key) {
+        if (key.startsWith("asset:")) selectedAssetId = key.slice(6);
+        const entry = key.startsWith("asset:") ? placedAssets.get(key.slice(6)) : null;
+        handGrab = {
+          key,
+          group: grp,
+          twoHand: true,
+          startAngle: curAngle,
+          startDist: curDist,
+          startRotY: grp.rotation.y,
+          startScale: entry ? entry.scaleFactor : 1.0,
+        };
+        statusText.textContent = "Modalita' 2 mani: ruota e scala!";
+      } else {
+        grp.rotation.y = handGrab.startRotY - (curAngle - handGrab.startAngle);
+        if (key.startsWith("asset:")) {
+          const entry = placedAssets.get(key.slice(6));
+          if (entry) {
+            entry.scaleFactor = Math.max(0.25, Math.min(4.0, handGrab.startScale * (curDist / handGrab.startDist)));
+            grp.scale.setScalar(entry.baseScale * entry.scaleFactor);
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  if (p0 || p1) {
+    // 1 mano che pizzica: SPOSTA l'oggetto vicino (o selezionato)
+    const idx = p0 ? 0 : 1;
+    const pos = handPinch[idx].pos;
+    if (!handGrab || handGrab.twoHand || handGrab.handIdx !== idx) {
+      const hitKey = findGrabTargetAt(pos) || (handGrab ? handGrab.key : null);
+      if (hitKey) {
+        const grp = getGroupByKey(hitKey);
+        if (grp) {
+          if (hitKey.startsWith("asset:")) selectedAssetId = hitKey.slice(6);
+          handGrab = {
+            key: hitKey,
+            group: grp,
+            handIdx: idx,
+            twoHand: false,
+            offset: grp.position.clone().sub(pos),
+          };
+          statusText.textContent = "Spostamento a 1 mano attivo...";
+        }
+      }
+    } else {
+      handGrab.group.position.copy(pos).add(handGrab.offset);
+    }
+    return;
+  }
+
+  // Nessuna mano sta pizzicando: se c'era un grab attivo, aggancia al muro/tavolo se vicino e salva!
+  if (handGrab) {
+    const key = handGrab.key;
+    const grp = handGrab.group;
+    handGrab = null;
+    snapToRoomSurface(grp, key);
+    if (key.startsWith("asset:")) saveAssetPose(key.slice(6));
+    else saveLayout(key);
+    return;
+  }
+
+  // Altrimenti controlla tap col dito indice su bottoni / pagine libro
+  if (touchCooldown > 0) {
+    touchCooldown -= dt;
+    return;
+  }
+  for (const hand of hands) {
+    const tip = hand.joints && hand.joints["index-finger-tip"];
+    if (!tip) continue;
+    const pos = new THREE.Vector3();
+    tip.getWorldPosition(pos);
+    if (pos.lengthSq() === 0) continue;
+
+    const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+    const box = new THREE.Box3();
+    for (const target of activeTargets) {
+      const act = target.userData?.action;
+      if (act === "grabAsset") continue; // gli oggetti si spostano con pizzico, non con tap accidentale
+      box.setFromObject(target).expandByScalar(0.022);
+      if (box.containsPoint(pos)) {
+        handleAction(target);
+        touchCooldown = 0.55;
+        return;
+      }
+    }
+  }
+}
+
+// Click/Tap + Drag 2D su Tablet/Telefono/Desktop
+const pointer = new THREE.Vector2();
+const dragPlane = new THREE.Plane();
+const dragHit = new THREE.Vector3();
+let drag2D = null; // { key, group, offset }
+
+const moveFwdVec = new THREE.Vector3();
+const moveRightVec = new THREE.Vector3();
+
+function moveSelected(dx, dy, dz, dRotY = 0) {
+  let grp = null;
+  let key = null;
+  if (selectedAssetId && placedAssets.has(selectedAssetId)) {
+    grp = placedAssets.get(selectedAssetId).group;
+    key = `asset:${selectedAssetId}`;
+  } else if (readerGroup.visible) {
+    grp = readerGroup;
+    key = "reader";
+  } else if (selectedBookId && physicalBooks.has(selectedBookId)) {
+    grp = physicalBooks.get(selectedBookId).group;
+    key = `book:${selectedBookId}`;
+  } else {
+    grp = koala.group;
+    key = "koala";
+  }
+  if (!grp) return;
+
+  // Spostamento relativo a dove stai guardando (super intuitivo in Passthrough!)
+  const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
+  activeCam.getWorldDirection(moveFwdVec);
+  moveFwdVec.y = 0;
+  if (moveFwdVec.lengthSq() < 0.001) moveFwdVec.set(0, 0, -1);
+  moveFwdVec.normalize();
+  moveRightVec.crossVectors(moveFwdVec, new THREE.Vector3(0, 1, 0)).normalize();
+
+  // dx > 0 = destra, dz < 0 = avanti (verso dove guardi)
+  grp.position.addScaledVector(moveRightVec, dx);
+  grp.position.addScaledVector(moveFwdVec, -dz);
+  grp.position.y += dy;
+  grp.rotation.y += dRotY;
+  if (key.startsWith("asset:")) saveAssetPose(selectedAssetId);
+  else saveLayout(key);
+  updateSelectionBox();
+}
+
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (renderer.xr.isPresenting) return;
+  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+  const hits = raycaster.intersectObjects(activeTargets, false);
+  if (hits.length === 0) return;
+
+  const hitObj = hits[0].object;
+  const act = hitObj.userData?.action;
+  if (act === "grabAsset" || act === "physicalBook" || act === "koala" || act === "grabReader" || act === "grabCatalog") {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    let key;
+    if (act === "grabAsset") {
+      key = `asset:${hitObj.userData.assetId}`;
+      selectedAssetId = hitObj.userData.assetId;
+      updateSelectionBox();
+    } else if (act === "physicalBook") {
+      key = `book:${hitObj.userData.bookId}`;
+      selectedBookId = hitObj.userData.bookId;
+    } else if (act === "koala") {
+      key = "koala";
+    } else {
+      key = act.replace("grab", "").toLowerCase();
+    }
+    const grp = getGroupByKey(key);
+    if (grp) {
+      const camDir = new THREE.Vector3();
+      camera.getWorldDirection(camDir);
+      dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hits[0].point);
+      const isTapOrDrag = act === "physicalBook" || act === "koala";
+      drag2D = {
+        key,
+        group: grp,
+        offset: grp.position.clone().sub(hits[0].point),
+        pendingClick: isTapOrDrag ? { hitObj, startX: e.clientX, startY: e.clientY, moved: false } : null,
+      };
+      controls.enabled = false;
+      if (!isTapOrDrag) {
+        statusText.textContent = `Trascinamento attivo (${placedAssets.get(selectedAssetId)?.def.label || key})...`;
+      }
+      return;
+    }
+  }
+  e.stopImmediatePropagation();
+  handleAction(hitObj);
+  updateSelectionBox();
+}, { capture: true });
+
+renderer.domElement.addEventListener("pointermove", (e) => {
+  if (!drag2D || renderer.xr.isPresenting) return;
+  e.stopImmediatePropagation();
+  e.preventDefault();
+  if (drag2D.pendingClick && !drag2D.pendingClick.moved) {
+    const dist = Math.hypot(e.clientX - drag2D.pendingClick.startX, e.clientY - drag2D.pendingClick.startY);
+    if (dist < 6) return;
+    drag2D.pendingClick.moved = true;
+    statusText.textContent = "Spostamento fotolibro sul tavolo...";
+  }
+  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  if (raycaster.ray.intersectPlane(dragPlane, dragHit)) {
+    drag2D.group.position.copy(dragHit).add(drag2D.offset);
+    updateSelectionBox();
+  }
+}, { capture: true });
+
+function stopDrag2D(e) {
+  if (!drag2D) return;
+  if (e) e.stopImmediatePropagation();
+  const { key, pendingClick } = drag2D;
+  drag2D = null;
+  controls.enabled = true;
+  if (pendingClick && !pendingClick.moved) {
+    handleAction(pendingClick.hitObj);
+    updateSelectionBox();
+    return;
+  }
+  if (key.startsWith("asset:")) saveAssetPose(key.slice(6));
+  else saveLayout(key);
+  updateSelectionBox();
+}
+renderer.domElement.addEventListener("pointerup", stopDrag2D, { capture: true });
+renderer.domElement.addEventListener("pointercancel", stopDrag2D, { capture: true });
+
+document.getElementById("btn-prev").onclick = () => triggerFlip(-1);
+document.getElementById("btn-next").onclick = () => triggerFlip(1);
+document.getElementById("btn-shelf").onclick = () => closeBook();
+const btnKoala = document.getElementById("btn-koala");
+if (btnKoala) btnKoala.onclick = () => toggleKoalaHug();
+const btnSaveRoom = document.getElementById("btn-save-room");
+if (btnSaveRoom) btnSaveRoom.onclick = () => saveEntireRoom();
+document.getElementById("btn-spawn-all").onclick = () => spawnAllAssets();
+document.getElementById("btn-scale-down").onclick = () => scaleSelectedAsset(0.85);
+document.getElementById("btn-scale-up").onclick = () => scaleSelectedAsset(1.18);
+document.getElementById("btn-rot-l").onclick = () => moveSelected(0, 0, 0, 0.25);
+document.getElementById("btn-rot-r").onclick = () => moveSelected(0, 0, 0, -0.25);
+document.getElementById("btn-mv-l").onclick = () => moveSelected(-0.08, 0, 0);
+document.getElementById("btn-mv-r").onclick = () => moveSelected(0.08, 0, 0);
+document.getElementById("btn-mv-u").onclick = () => moveSelected(0, 0.08, 0);
+document.getElementById("btn-mv-d").onclick = () => moveSelected(0, -0.08, 0);
+document.getElementById("btn-mv-f").onclick = () => moveSelected(0, 0, 0.08);
+document.getElementById("btn-mv-b").onclick = () => moveSelected(0, 0, -0.08);
+document.getElementById("btn-reset-pos").onclick = () => resetLayout();
+
+// ============================================================================
+// 7. Pulsante WebXR Passthrough AR (Quest 3 + Space Setup + Persistent Anchors)
+// ============================================================================
+const roomPlanes = []; // { orientation, pos: Vector3, normal: Vector3, yaw: number }
+const WALL_OBJECT_IDS = new Set(["quadro_rosso", "quadro_albero", "quadro_marilyn", "orologio", "ventaglio", "cubi_fiori"]);
+
+function updateRoomPlanes(frame) {
+  const refSpace = renderer.xr.getReferenceSpace();
+  if (!refSpace || !frame.detectedPlanes) return;
+  roomPlanes.length = 0;
+  for (const plane of frame.detectedPlanes) {
+    const pose = frame.getPose(plane.planeSpace, refSpace);
+    if (!pose) continue;
+    const p = pose.transform.position;
+    const o = pose.transform.orientation;
+    const q = new THREE.Quaternion(o.x, o.y, o.z, o.w);
+    // In WebXR planeSpace, +Y is the plane normal
+    const normal = new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize();
+    const yaw = Math.atan2(normal.x, normal.z);
+    let area = 0;
+    if (plane.polygon && plane.polygon.length >= 3) {
+      for (let i = 0; i < plane.polygon.length; i++) {
+        const a = plane.polygon[i];
+        const b = plane.polygon[(i + 1) % plane.polygon.length];
+        area += a.x * b.z - b.x * a.z;
+      }
+      area = Math.abs(area) * 0.5;
+    }
+    roomPlanes.push({
+      orientation: plane.orientation, // "horizontal" | "vertical"
+      semanticLabel: plane.semanticLabel || "",
+      area,
+      pos: new THREE.Vector3(p.x, p.y, p.z),
+      normal,
+      yaw,
+    });
+  }
+  if (roomPlanes.length > 0 && !roomRelApplied) {
+    applyRoomRelativeLayout();
+  }
+}
+
+function snapToRoomSurface(grp, key) {
+  if (!roomPlanes.length || !grp) return false;
+  const assetId = key.startsWith("asset:") ? key.slice(6) : null;
+  const preferWall = assetId && WALL_OBJECT_IDS.has(assetId);
+  const objPos = grp.position;
+
+  let bestPlane = null;
+  let bestDist = preferWall ? 0.22 : 0.16;
+
+  for (const pl of roomPlanes) {
+    if (preferWall && pl.orientation !== "vertical") continue;
+    if (!preferWall && pl.orientation !== "horizontal") continue;
+    const diff = objPos.clone().sub(pl.pos);
+    const signedDist = diff.dot(pl.normal);
+    const absDist = Math.abs(signedDist);
+    if (absDist < bestDist) {
+      bestDist = absDist;
+      bestPlane = { pl, signedDist };
+    }
+  }
+
+  if (!bestPlane) return false;
+  const { pl, signedDist } = bestPlane;
+  if (pl.orientation === "vertical") {
+    // Aggancia al muro reale lasciando 2.5 cm di sporgenza lungo la normale
+    grp.position.addScaledVector(pl.normal, 0.025 - signedDist);
+    grp.rotation.y = pl.yaw;
+    statusText.textContent = "Agganciato alla parete della stanza! Posizione salvata.";
+  } else {
+    // Appoggia sulla superficie orizzontale (tavolo/mensola)
+    const box = new THREE.Box3().setFromObject(grp);
+    const halfH = (box.max.y - box.min.y) * 0.5;
+    grp.position.y += (halfH - signedDist);
+    statusText.textContent = "Appoggiato sul tavolo/mensola reale! Posizione salvata.";
+  }
+  return true;
+}
+
+async function initXR() {
+  if (!navigator.xr) {
+    arBtn.textContent = "WebXR non supportato su questo browser";
+    arBtn.disabled = true;
+    return;
+  }
+  const supported = await navigator.xr.isSessionSupported("immersive-ar");
+  if (!supported) {
+    arBtn.textContent = "Apri su Meta Quest Browser per AR";
+    arBtn.disabled = true;
+    return;
+  }
+  arBtn.onclick = async () => {
+    const session = await navigator.xr.requestSession("immersive-ar", {
+      optionalFeatures: ["local-floor", "hand-tracking", "anchors", "plane-detection", "mesh-detection", "layers"],
+    });
+    renderer.xr.setSession(session);
+    arBtn.style.display = "none";
+    pendingAnchorRestore = true;
+    roomRelApplied = false;
+  };
+}
+initXR();
+
+// Carica eventuale books.json, assets.json e ripristina posizioni salvate
+const DEFAULT_KOALA_POSE = { pos: [0.58, 0.92, -0.72], rotY: -0.35 };
+const koala = createKoala();
+koala.group.position.set(...DEFAULT_KOALA_POSE.pos);
+koala.group.rotation.y = DEFAULT_KOALA_POSE.rotY;
+scene.add(koala.group);
+interactables.push(koala.hitMesh);
+
+let koalaHugMode = "none"; // "none" | "twoHands" | "chest"
+
+function toggleKoalaHug(forceMode = null) {
+  if (forceMode) {
+    koalaHugMode = forceMode;
+  } else {
+    koalaHugMode = koalaHugMode === "none" ? "chest" : "none";
+  }
+  if (koalaHugMode === "none") {
+    snapToRoomSurface(koala.group, "koala");
+    saveLayout("koala");
+    statusText.textContent = "Hai rimesso giù il Koala! Avvicinati o toccalo per abbracciarlo di nuovo.";
+  } else {
+    statusText.textContent = "Stai abbracciando il Koala! 🐨❤️ Toccalo di nuovo o apri le braccia per rimetterlo giù.";
+  }
+}
+
+function getHandOrControllerPos(idx, out) {
+  const hand = hands[idx];
+  const wrist = hand?.joints?.["wrist"];
+  if (wrist) {
+    wrist.getWorldPosition(out);
+    if (out.lengthSq() > 0.0001) return true;
+  }
+  const ctrl = controllers[idx];
+  if (ctrl) {
+    ctrl.getWorldPosition(out);
+    if (out.lengthSq() > 0.0001) return true;
+  }
+  return false;
+}
+
+const koalaUserPos = new THREE.Vector3();
+const koalaCamDir = new THREE.Vector3();
+const koalaTargetPos = new THREE.Vector3();
+const koalaHandL = new THREE.Vector3();
+const koalaHandR = new THREE.Vector3();
+
+function lerpAngle(a, b, t) {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+function updateKoala(dt) {
+  const xrCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
+  xrCam.getWorldPosition(koalaUserPos);
+
+  const isGrabbed =
+    (grabState && grabState.key === "koala") ||
+    (handGrab && handGrab.key === "koala") ||
+    (drag2D && drag2D.key === "koala");
+
+  // Rilevamento abbraccio naturale con entrambe le mani/controller in WebXR
+  if (renderer.xr.isPresenting && !isGrabbed) {
+    const hasL = getHandOrControllerPos(0, koalaHandL);
+    const hasR = getHandOrControllerPos(1, koalaHandR);
+    if (hasL && hasR) {
+      const handDist = koalaHandL.distanceTo(koalaHandR);
+      const mid = koalaTargetPos.copy(koalaHandL).add(koalaHandR).multiplyScalar(0.5);
+      const midToKoala = mid.distanceTo(koala.group.position);
+      if (koalaHugMode === "none" && handDist < 0.48 && midToKoala < 0.34) {
+        koalaHugMode = "twoHands";
+        statusText.textContent = "Abbraccio a due mani! 🐨❤️ Muovi le braccia per cullare il Koala.";
+      } else if (koalaHugMode === "twoHands") {
+        if (handDist > 0.72) {
+          koalaHugMode = "none";
+          snapToRoomSurface(koala.group, "koala");
+          saveLayout("koala");
+          statusText.textContent = "Koala riappoggiato con cura!";
+        } else {
+          mid.y -= 0.08;
+          koala.group.position.lerp(mid, Math.min(1, dt * 10));
+          const dx = koalaUserPos.x - koala.group.position.x;
+          const dz = koalaUserPos.z - koala.group.position.z;
+          if (Math.hypot(dx, dz) > 0.12) {
+            koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 8));
+          }
+        }
+      }
+    }
+  }
+
+  if (koalaHugMode === "chest" && !isGrabbed) {
+    xrCam.getWorldDirection(koalaCamDir);
+    koalaCamDir.y = 0;
+    if (koalaCamDir.lengthSq() < 0.001) koalaCamDir.set(0, 0, -1);
+    koalaCamDir.normalize();
+    koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.36 : 0.72);
+    koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.30 : koalaUserPos.y - 0.24;
+    koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 7));
+    const dx = koalaUserPos.x - koala.group.position.x;
+    const dz = koalaUserPos.z - koala.group.position.z;
+    if (Math.hypot(dx, dz) > 0.12) {
+      koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 7));
+    }
+  }
+
+  const distToUser = koala.group.position.distanceTo(koalaUserPos);
+  let animState = "idle";
+  if (isGrabbed || koalaHugMode !== "none") animState = "hugged";
+  else if (renderer.xr.isPresenting && distToUser < 0.90) animState = "reaching";
+
+  koala.update(dt, animState, koalaUserPos);
+}
+
+async function boot() {
+  try {
+    const resp = await fetch("./books.json", { cache: "no-store" });
+    if (resp.ok) {
+      const custom = await resp.json();
+      if (Array.isArray(custom) && custom.length > 0) BOOKS = custom;
+    }
+  } catch (_) {}
+  try {
+    const respA = await fetch("./assets.json", { cache: "no-store" });
+    if (respA.ok) {
+      const cat = await respA.json();
+      if (Array.isArray(cat)) ASSET_CATALOG = cat;
+    }
+  } catch (_) {}
+  buildPhysicalBooks();
+  buildCatalogPanel();
+
+  // Sincronizza layout salvato dal server/Drive o da saved_layout.json statico
+  try {
+    let respL = await fetch("./api/layout", { cache: "no-store" });
+    if (!respL.ok) respL = await fetch("./saved_layout.json", { cache: "no-store" });
+    if (respL.ok) {
+      const serverData = await respL.json();
+      if (serverData && Object.keys(serverData).length > 0) {
+        const localData = readSavedLayout();
+        const merged = {
+          ...serverData,
+          ...localData,
+          assets: { ...(serverData.assets || {}), ...(localData.assets || {}) },
+          anchors: { ...(serverData.anchors || {}), ...(localData.anchors || {}) },
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      }
+    }
+  } catch (_) {}
+
+  loadLayout();
+
+  // Ripristina automaticamente gli oggetti 3D gia' posizionati in precedenza
+  const saved = readSavedLayout();
+  if (saved.assets) {
+    for (const [id, pose] of Object.entries(saved.assets)) {
+      const def = ASSET_CATALOG.find((a) => a.id === id);
+      if (def) spawnAsset(def, pose);
+    }
+  }
+}
+boot();
+
+// ============================================================================
+// 8. Loop di Rendering (Animazione Pagina Curva + Grab + WebXR Anchors)
+// ============================================================================
+const clock = new THREE.Clock();
+
+async function handleAnchors(frame) {
+  const session = renderer.xr.getSession();
+  const refSpace = renderer.xr.getReferenceSpace();
+  if (!session || !refSpace) return;
+
+  // Ripristino ancoraggi persistenti alla prima frame utile
+  if (pendingAnchorRestore) {
+    pendingAnchorRestore = false;
+    const saved = readSavedLayout();
+    if (saved.anchors && typeof session.restorePersistentAnchor === "function") {
+      for (const [k, uuid] of Object.entries(saved.anchors)) {
+        if (uuid) {
+          try {
+            anchors[k] = await session.restorePersistentAnchor(uuid);
+          } catch (_) {}
+        }
+      }
+    }
+  }
+
+  // Creazione nuovi ancoraggi persistenti dopo ogni spostamento o "Salva Stanza"
+  if (pendingAnchorSaves.size > 0 && typeof frame.createAnchor === "function") {
+    const keysToSave = Array.from(pendingAnchorSaves);
+    pendingAnchorSaves.clear();
+    let updatedAnchors = false;
+    const data = readSavedLayout();
+    data.anchors = data.anchors || {};
+    for (const key of keysToSave) {
+      const grp = getGroupByKey(key);
+      if (!grp) continue;
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, grp.rotation.y, 0));
+      const pose = new XRRigidTransform(
+        { x: grp.position.x, y: grp.position.y, z: grp.position.z, w: 1 },
+        { x: q.x, y: q.y, z: q.z, w: q.w }
+      );
+      try {
+        if (anchors[key]) anchors[key].delete();
+        const anchor = await frame.createAnchor(pose, refSpace);
+        anchors[key] = anchor;
+        if (typeof anchor.requestPersistentHandle === "function") {
+          const uuid = await anchor.requestPersistentHandle();
+          data.anchors[key] = uuid;
+          updatedAnchors = true;
+        }
+      } catch (_) {}
+    }
+    if (updatedAnchors) persistLayoutData(data);
+  }
+
+  // Applica la posa dell'ancoraggio fisico se attivo e non in trascinamento
+  for (const [k, anchor] of Object.entries(anchors)) {
+    if (!anchor || (grabState && grabState.key === k) || (handGrab && handGrab.key === k) || (k === "koala" && koalaHugMode !== "none")) continue;
+    const grp = getGroupByKey(k);
+    if (!grp) continue;
+    const anchorPose = frame.getAnchorPose(anchor, refSpace);
+    if (anchorPose) {
+      const p = anchorPose.transform.position;
+      const o = anchorPose.transform.orientation;
+      grp.position.set(p.x, p.y, p.z);
+      tempQuat.set(o.x, o.y, o.z, o.w);
+      tempEuler.setFromQuaternion(tempQuat, "YXZ");
+      grp.rotation.y = tempEuler.y;
+    }
+  }
+}
+
+renderer.setAnimationLoop((time, frame) => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  // Spostamento attivo in 3D
+  if (grabState) {
+    grabState.controller.getWorldPosition(tempVec);
+    grabState.group.position.copy(tempVec).add(grabState.offsetPos);
+    const curYaw = getYaw(grabState.controller);
+    grabState.group.rotation.y = grabState.startGroupYaw + (curYaw - grabState.startCtrlYaw);
+  }
+
+  if (renderer.xr.isPresenting && frame) {
+    updateRoomPlanes(frame);
+    handleAnchors(frame);
+  }
+
+  // Animazione curvatura pagina
+  if (flipAnim) {
+    const speed = 2.2;
+    flipAnim.progress += flipAnim.dir * dt * speed;
+    if (flipAnim.dir > 0 && flipAnim.progress >= 1) {
+      currentSpread += 1;
+      flipAnim = null;
+      flipPivot.visible = false;
+      refreshSpreadTextures();
+    } else if (flipAnim.dir < 0 && flipAnim.progress <= 0) {
+      currentSpread -= 1;
+      flipAnim = null;
+      flipPivot.visible = false;
+      refreshSpreadTextures();
+    } else {
+      applyPageCurl(flipAnim.progress);
+    }
+  }
+
+  // Hover highlight sui libri nella mensola in AR
+  for (let i = 0; i < controllers.length; i++) {
+    const c = controllers[i];
+    const dot = pointerDots[i];
+    if (!renderer.xr.isPresenting) { dot.visible = false; continue; }
+    tempMatrix.identity().extractRotation(c.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+    const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+    const hits = raycaster.intersectObjects(activeTargets, false);
+    if (hits.length > 0) {
+      dot.position.copy(hits[0].point);
+      dot.visible = true;
+    } else {
+      dot.visible = false;
+    }
+  }
+
+  if (renderer.xr.isPresenting && !grabState) {
+    updateHandGestures(dt);
+  }
+
+  updateKoala(dt);
+
+  renderer.render(scene, camera);
+});
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
