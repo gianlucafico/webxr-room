@@ -6,11 +6,7 @@ const KOALA_GLB_URL = "./assets/baby_koala_animated.glb";
 // Materiali reali del koala da tenere (escludiamo scritte 'Text' e pavimenti 'Material_32' / 'material')
 const KEEP_MAT_NAMES = new Set(["koala", "koalaears", "koalafur"]);
 
-// Quaternion di presa/abbraccio calibrati dallo scheletro Bip001 del GLB
-const Q_CLIMB_L_CLAV = new THREE.Quaternion(0.719, 0.269, 0.634, 0.094).normalize();
-const Q_CLIMB_R_CLAV = new THREE.Quaternion(-0.573, -0.287, 0.743, 0.192).normalize();
-const Q_CLIMB_L_ARM = new THREE.Quaternion(-0.731, 0.174, -0.314, 0.581).normalize();
-const Q_CLIMB_R_ARM = new THREE.Quaternion(0.697, -0.084, -0.318, 0.637).normalize();
+// Quaternion delle mani/zampe posteriori calibrate dal GLB (teniamo le braccia aperte in avanti, MAI davanti agli occhi!)
 const Q_CLIMB_L_HAND = new THREE.Quaternion(-0.691, 0.113, 0.096, 0.708).normalize();
 const Q_CLIMB_R_HAND = new THREE.Quaternion(0.817, 0.04, 0.051, 0.573).normalize();
 const Q_CLIMB_L_THIGH = new THREE.Quaternion(0.878, 0.428, 0.119, 0.176).normalize();
@@ -19,11 +15,11 @@ const Q_CLIMB_L_CALF = new THREE.Quaternion(0.0, 0.0, -0.78, 0.626).normalize();
 const Q_CLIMB_R_CALF = new THREE.Quaternion(0.0, 0.0, -0.686, 0.728).normalize();
 
 /**
- * Carica il modello reale `baby_koala_animated.glb` (riggato Bip001) con:
- *  - Animazione Idle 100% stabile campionata direttamente sulla timeline originale intatta (6.20s..8.50s)
- *    senza subclip o blend multi-action (zero sfarfallii!)
- *  - Transizione fluida osso-per-osso verso la posa verticale Abbraccio (campionata a t=2.0s)
- *    con braccia avvolgenti, dita chiuse, testolina di lato, occhietti socchiusi e cuoricini 3D
+ * Carica `baby_koala_animated.glb` ottimizzato per 72/90 fps fluidi su Meta Quest 3:
+ *  - Filtra via le ~160 tracce inutili (Crowd/floor/Text/Nub) dalla clip prima di avviare il mixer
+ *  - In Idle scorre dolcemente nella finestra pulita 6.20s..8.50s
+ *  - Durante la transizione Idle <-> Abbraccio usa una posa congelata + smoothstep puro (ZERO mixer overhead = zero micro-scatti!)
+ *  - In Abbraccio tiene il musetto 100% scoperto e protende le braccine in avanti ad altezza petto con dita dolci e cuoricini
  */
 export function createKoala() {
   const group = new THREE.Group();
@@ -81,6 +77,7 @@ export function createKoala() {
   let mixer = null;
   const allSkeletonNodes = [];
   const uprightPose = new Map(); // node -> { pos: Vector3, quat: Quaternion }
+  const idleSnapshot = new Map(); // posa congelata all'inizio transizione per slerp a 0 jitter!
   const idleOffset = new THREE.Vector3();
   const hugOffset = new THREE.Vector3();
 
@@ -144,6 +141,19 @@ export function createKoala() {
       centerTorso ? -tmpPelvis.y + 0.14 : -lowestY + 0.022,
       -tmpPelvis.z
     );
+  }
+
+  function snapshotCurrentAsIdle() {
+    for (const node of allSkeletonNodes) {
+      let s = idleSnapshot.get(node);
+      if (!s) {
+        s = { pos: node.position.clone(), quat: node.quaternion.clone() };
+        idleSnapshot.set(node, s);
+      } else {
+        s.pos.copy(node.position);
+        s.quat.copy(node.quaternion);
+      }
+    }
   }
 
   const loader = new GLTFLoader();
@@ -216,18 +226,26 @@ export function createKoala() {
         }
       });
 
-      // 2. Scala a ~34 cm (Sketchfab_model ha già scala 0.0029035 -> 1.48x ≈ 34 cm)
       root.scale.setScalar(1.48);
       modelHolder.add(root);
 
-      // 3. Usa la timeline ORIGINALE INTATTA (ZERO subclip, ZERO conflitti tra action!)
+      // 2. Filtra via tracce inutili (Crowd/floor/Text/Gaze/humanScale) per massima fluidità su Quest 3!
       if (gltf.animations && gltf.animations.length > 0) {
-        const fullClip = gltf.animations[0];
+        const src = gltf.animations[0];
+        const filteredTracks = src.tracks.filter((tr) => {
+          const low = tr.name.toLowerCase();
+          if (low.includes("crowd") || low.includes("floor") || low.includes("gaze") || low.includes("humanscale") || low.includes("nub")) {
+            return false;
+          }
+          return true;
+        });
+        const cleanClip = new THREE.AnimationClip("KoalaClean", src.duration, filteredTracks);
+
         mixer = new THREE.AnimationMixer(root);
-        const fullAction = mixer.clipAction(fullClip);
+        const fullAction = mixer.clipAction(cleanClip);
         fullAction.play();
 
-        // Campiona UNA SOLA VOLTA la posa verticale Upright a t = 2.0s (EyeTest eretto pulito)
+        // Campiona UNA SOLA VOLTA la posa verticale Upright a t = 2.0s
         mixer.setTime(2.0);
         for (const node of allSkeletonNodes) {
           uprightPose.set(node, {
@@ -237,8 +255,9 @@ export function createKoala() {
         }
         hugOffset.copy(computeHolderOffset(false, true));
 
-        // Campiona l'offset di appoggio pulito per Idle a t = 7.3s (4 zampe stabile)
+        // Campiona Idle pulita a t = 7.3s
         mixer.setTime(7.3);
+        snapshotCurrentAsIdle();
         idleOffset.copy(computeHolderOffset(true, false));
         modelHolder.position.copy(idleOffset);
       }
@@ -251,8 +270,10 @@ export function createKoala() {
     }
   );
 
-  // Stato animazione (ease-in-out lineare -> smoothstep per transizioni vellutate senza scatti!)
+  // Stato animazione
   let elapsed = 0;
+  let idleClock = 0;
+  let prevState = "idle";
   let hugProgress = 0; // 0..1 lineare
   let hugBlend = 0;    // smoothstep(hugProgress)
   let blinkTimer = 2.4;
@@ -274,43 +295,51 @@ export function createKoala() {
   }
 
   function update(dt, state = "idle", userWorldPos = null) {
-    const safeDt = Math.min(dt, 0.05);
+    const safeDt = Math.min(dt, 0.033); // cap stretto a 33ms per zero salti nei frame
     elapsed += safeDt;
 
-    // Transizione S-curve (smoothstep) in ~0.75s: arriva esattamente a 0.0 o 1.0 senza coda né scatti!
+    // Quando parte la transizione da Idle a Hug, congela esattamente la posa Idle corrente
+    // così il passaggio da Idle -> Hug e Hug -> Idle NON chiama mixer.setTime() = 0 micro-scatti!
+    if (ready && prevState === "idle" && state === "hugged" && hugProgress <= 0.01) {
+      snapshotCurrentAsIdle();
+    }
+    prevState = state;
+
     const dir = state === "hugged" ? 1 : -1;
-    hugProgress = THREE.MathUtils.clamp(hugProgress + dir * safeDt * 1.35, 0, 1);
+    hugProgress = THREE.MathUtils.clamp(hugProgress + dir * safeDt * 1.25, 0, 1);
     hugBlend = hugProgress * hugProgress * (3 - 2 * hugProgress);
 
     if (ready && mixer) {
-      // 1. Posa base: Idle pulita (6.20s..8.50s) quando hugBlend < 1, Upright esatta quando hugBlend === 1
-      if (hugBlend < 1) {
-        const idlePhase = 0.5 - 0.5 * Math.cos(elapsed * 1.10);
-        const idleTime = 6.20 + idlePhase * 2.30;
-        mixer.setTime(idleTime);
-      }
-
-      // 2. Slerp morbido osso-per-osso verso la posa Upright (senza salti!)
-      if (hugBlend > 0) {
+      if (hugBlend === 0) {
+        // 100% Idle puro sulla timeline pulita (6.20s .. 8.50s)
+        idleClock += safeDt;
+        const idlePhase = 0.5 - 0.5 * Math.cos(idleClock * 1.05);
+        mixer.setTime(6.20 + idlePhase * 2.30);
+      } else if (hugBlend >= 1) {
+        // 100% Upright puro (copia diretta senza chiamare il mixer!)
         for (const [node, up] of uprightPose.entries()) {
-          if (hugBlend >= 1) {
-            node.position.copy(up.pos);
-            node.quaternion.copy(up.quat);
-          } else {
-            node.position.lerp(up.pos, hugBlend);
-            node.quaternion.slerp(up.quat, hugBlend);
+          node.position.copy(up.pos);
+          node.quaternion.copy(up.quat);
+        }
+      } else {
+        // Transizione pura e vellutata tra idleSnapshot e uprightPose (ZERO chiamate mixer!)
+        for (const [node, up] of uprightPose.entries()) {
+          const id = idleSnapshot.get(node);
+          if (id) {
+            node.position.lerpVectors(id.pos, up.pos, hugBlend);
+            node.quaternion.slerpQuaternions(id.quat, up.quat, hugBlend);
           }
         }
       }
 
-      // 3. Centraggio statico interpolato tra idleOffset e hugOffset (ZERO feedback loop!)
+      // Centraggio statico interpolato (ZERO feedback loop!)
       modelHolder.position.lerpVectors(idleOffset, hugOffset, hugBlend);
       if (hugBlend > 0) {
-        modelHolder.position.x += hugBlend * Math.sin(elapsed * 1.45) * 0.008;
+        modelHolder.position.x += hugBlend * Math.sin(elapsed * 1.35) * 0.007;
       }
       hitMesh.position.set(0, THREE.MathUtils.lerp(0.13, 0.16, hugBlend), 0);
 
-      // 4. Battito di palpebre organico & micro-scatti orecchie
+      // Battito di palpebre organico & micro-scatti orecchie
       blinkTimer -= safeDt;
       if (blinkTimer <= 0) {
         if (doubleBlinkQueued) {
@@ -328,76 +357,75 @@ export function createKoala() {
       if (earTwitchL < -0.22) earTwitchL = 2.4 + Math.random() * 3.6;
       earTwitchR -= safeDt;
       if (earTwitchR < -0.22) earTwitchR = 2.9 + Math.random() * 4.0;
-      const twitchL = earTwitchL < 0 ? Math.sin((earTwitchL / -0.22) * Math.PI) * 0.14 : 0;
-      const twitchR = earTwitchR < 0 ? Math.sin((earTwitchR / -0.22) * Math.PI) * 0.14 : 0;
+      const twitchL = earTwitchL < 0 ? Math.sin((earTwitchL / -0.22) * Math.PI) * 0.12 : 0;
+      const twitchR = earTwitchR < 0 ? Math.sin((earTwitchR / -0.22) * Math.PI) * 0.12 : 0;
 
-      // 5. Layer procedurale ABBRACCIO (continuo su 0..1, ZERO soglie brusche!)
-      const cuddlePulse = Math.sin(elapsed * 2.1);
+      // Layer procedurale ABBRACCIO: braccine ABBASSATE e protese in avanti (musetto 100% libero!)
+      const cuddlePulse = Math.sin(elapsed * 2.0);
 
       if (hugBlend > 0) {
+        // Leggera curva affettuosa sulla colonna (senza aprire il gap sulla pancia!)
         for (const sp of bones.spines) {
-          mulLocalAxis(sp, axisZ, -hugBlend * (0.065 + cuddlePulse * 0.012));
-          mulLocalAxis(sp, axisX, hugBlend * Math.sin(elapsed * 1.45) * 0.025);
+          mulLocalAxis(sp, axisZ, -hugBlend * (0.025 + cuddlePulse * 0.008));
+          mulLocalAxis(sp, axisX, hugBlend * Math.sin(elapsed * 1.35) * 0.018);
         }
 
-        if (bones.lClav) bones.lClav.quaternion.slerp(Q_CLIMB_L_CLAV, hugBlend * 0.72);
-        if (bones.rClav) bones.rClav.quaternion.slerp(Q_CLIMB_R_CLAV, hugBlend * 0.72);
-        if (bones.lUpperArm) bones.lUpperArm.quaternion.slerp(Q_CLIMB_L_ARM, hugBlend * 0.85);
-        if (bones.rUpperArm) bones.rUpperArm.quaternion.slerp(Q_CLIMB_R_ARM, hugBlend * 0.85);
+        // Braccia protese in avanti ad altezza petto/spalle (NON più davanti agli occhi!)
+        const hugWave = cuddlePulse * 0.045;
+        // Abbassa e apre le spalle in avanti verso di te
+        mulLocalAxis(bones.lUpperArm, axisZ, hugBlend * (0.28 + hugWave));
+        mulLocalAxis(bones.rUpperArm, axisZ, hugBlend * (0.28 + hugWave));
+        mulLocalAxis(bones.lUpperArm, axisY, hugBlend * (-0.18 + hugWave * 0.6));
+        mulLocalAxis(bones.rUpperArm, axisY, hugBlend * (0.18 - hugWave * 0.6));
+        // Avambracci leggermente distesi in avanti (+Z) per abbracciarti lasciando libero il viso!
+        mulLocalAxis(bones.lForearm, axisZ, hugBlend * (0.32 + hugWave));
+        mulLocalAxis(bones.rForearm, axisZ, hugBlend * (0.32 + hugWave));
 
-        const squeeze = 0.25 + cuddlePulse * 0.05;
-        mulLocalAxis(bones.lUpperArm, axisY, hugBlend * squeeze);
-        mulLocalAxis(bones.rUpperArm, axisY, -hugBlend * squeeze);
-        mulLocalAxis(bones.lUpperArm, axisZ, -hugBlend * 0.20);
-        mulLocalAxis(bones.rUpperArm, axisZ, -hugBlend * 0.20);
+        if (bones.lHand) bones.lHand.quaternion.slerp(Q_CLIMB_L_HAND, hugBlend * 0.55);
+        if (bones.rHand) bones.rHand.quaternion.slerp(Q_CLIMB_R_HAND, hugBlend * 0.55);
 
-        const elbowCurl = -0.56 - cuddlePulse * 0.07;
-        mulLocalAxis(bones.lForearm, axisZ, hugBlend * elbowCurl);
-        mulLocalAxis(bones.rForearm, axisZ, hugBlend * elbowCurl);
-
-        if (bones.lHand) bones.lHand.quaternion.slerp(Q_CLIMB_L_HAND, hugBlend * 0.82);
-        if (bones.rHand) bones.rHand.quaternion.slerp(Q_CLIMB_R_HAND, hugBlend * 0.82);
-
-        const fingerGrip = -hugBlend * (0.52 + cuddlePulse * 0.07);
+        // Dita leggermente chiuse in modo tenero
+        const fingerGrip = -hugBlend * (0.36 + cuddlePulse * 0.05);
         for (const f of bones.fingers) mulLocalAxis(f, axisZ, fingerGrip);
 
-        if (bones.lThigh) bones.lThigh.quaternion.slerp(Q_CLIMB_L_THIGH, hugBlend * 0.80);
-        if (bones.rThigh) bones.rThigh.quaternion.slerp(Q_CLIMB_R_THIGH, hugBlend * 0.80);
-        if (bones.lCalf) bones.lCalf.quaternion.slerp(Q_CLIMB_L_CALF, hugBlend * 0.80);
-        if (bones.rCalf) bones.rCalf.quaternion.slerp(Q_CLIMB_R_CALF, hugBlend * 0.80);
+        // Zampette posteriori raccolte dolcemente
+        if (bones.lThigh) bones.lThigh.quaternion.slerp(Q_CLIMB_L_THIGH, hugBlend * 0.65);
+        if (bones.rThigh) bones.rThigh.quaternion.slerp(Q_CLIMB_R_THIGH, hugBlend * 0.65);
+        if (bones.lCalf) bones.lCalf.quaternion.slerp(Q_CLIMB_L_CALF, hugBlend * 0.65);
+        if (bones.rCalf) bones.rCalf.quaternion.slerp(Q_CLIMB_R_CALF, hugBlend * 0.65);
       }
 
-      // Testa: transizione 100% continua tra sguardo idle (1-hugBlend) e coccola di lato (hugBlend)!
+      // Testa: transizione 100% continua tra sguardo idle e coccola dolce
       if (bones.head) {
         let idleYaw = 0;
         if (userWorldPos && hugBlend < 1) {
           tmpTarget.copy(userWorldPos);
           group.worldToLocal(tmpTarget);
-          idleYaw = THREE.MathUtils.clamp(Math.atan2(tmpTarget.x, Math.max(0.2, tmpTarget.z)) * 0.32, -0.32, 0.32);
+          idleYaw = THREE.MathUtils.clamp(Math.atan2(tmpTarget.x, Math.max(0.2, tmpTarget.z)) * 0.28, -0.28, 0.28);
         }
-        const blendYaw = idleYaw * (1 - hugBlend) + Math.sin(elapsed * 1.1) * 0.12 * hugBlend;
+        const blendYaw = idleYaw * (1 - hugBlend) + Math.sin(elapsed * 1.1) * 0.10 * hugBlend;
         mulLocalAxis(bones.head, axisY, blendYaw);
         if (hugBlend > 0) {
-          mulLocalAxis(bones.head, axisX, hugBlend * (0.26 + Math.sin(elapsed * 1.4) * 0.06));
-          mulLocalAxis(bones.head, axisZ, -hugBlend * (0.12 + Math.sin(elapsed * 1.8) * 0.03));
+          mulLocalAxis(bones.head, axisX, hugBlend * (0.20 + Math.sin(elapsed * 1.35) * 0.05));
+          mulLocalAxis(bones.head, axisZ, -hugBlend * (0.06 + Math.sin(elapsed * 1.7) * 0.025));
         }
       }
 
       // Orecchie (micro-scatti delicati)
-      mulLocalAxis(bones.earL, axisZ, twitchL - hugBlend * 0.10);
-      mulLocalAxis(bones.earR, axisZ, -twitchR + hugBlend * 0.10);
+      mulLocalAxis(bones.earL, axisZ, twitchL - hugBlend * 0.08);
+      mulLocalAxis(bones.earR, axisZ, -twitchR + hugBlend * 0.08);
 
-      // Palpebre reali (battito naturale in idle, socchiusi beati in abbraccio)
-      const closeAmount = Math.min(1, Math.max(hugBlend * 0.84, blinkVal));
+      // Palpebre reali (battito naturale in idle, socchiusi dolci in abbraccio)
+      const closeAmount = Math.min(1, Math.max(hugBlend * 0.72, blinkVal));
       if (closeAmount > 0.01) {
-        mulLocalAxis(bones.eyeLidUpL, axisY, -closeAmount * 0.52);
-        mulLocalAxis(bones.eyeLidUpR, axisY, closeAmount * 0.52);
-        mulLocalAxis(bones.eyeLidDownL, axisY, closeAmount * 0.24);
-        mulLocalAxis(bones.eyeLidDownR, axisY, -closeAmount * 0.24);
+        mulLocalAxis(bones.eyeLidUpL, axisY, -closeAmount * 0.48);
+        mulLocalAxis(bones.eyeLidUpR, axisY, closeAmount * 0.48);
+        mulLocalAxis(bones.eyeLidDownL, axisY, closeAmount * 0.22);
+        mulLocalAxis(bones.eyeLidDownR, axisY, -closeAmount * 0.22);
       }
     }
 
-    // 6. Cuoricini 3D delicati durante l'abbraccio
+    // Cuoricini 3D delicati durante l'abbraccio
     for (const h of hearts) {
       if (hugBlend > 0.35) {
         h.life += safeDt * 0.42;

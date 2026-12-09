@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
-import { createKoala } from "./koala.js?v=14";
+import { createKoala } from "./koala.js?v=15";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -1905,6 +1905,11 @@ interactables.push(koala.hitMesh);
 let koalaHugMode = "none"; // "none" | "hugging" | "returning"
 const koalaHomePos = new THREE.Vector3(...DEFAULT_KOALA_POSE.pos);
 let koalaHomeRotY = DEFAULT_KOALA_POSE.rotY;
+const koalaFlyStartPos = new THREE.Vector3();
+let koalaFlyStartRotY = 0;
+const koalaFlyEndPos = new THREE.Vector3();
+let koalaFlyEndRotY = 0;
+let koalaFlyT = 1; // 0..1 smoothstep trajectory
 
 function lerpAngle(a, b, t) {
   let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -1912,18 +1917,37 @@ function lerpAngle(a, b, t) {
   return a + diff * t;
 }
 
+function computeChestTarget(outPos) {
+  const xrCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
+  xrCam.getWorldPosition(koalaUserPos);
+  xrCam.getWorldDirection(koalaCamDir);
+  koalaCamDir.y = 0;
+  if (koalaCamDir.lengthSq() < 0.001) koalaCamDir.set(0, 0, -1);
+  koalaCamDir.normalize();
+  outPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.29 : 0.62);
+  outPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.38 : koalaUserPos.y - 0.26;
+  return Math.atan2(koalaUserPos.x - outPos.x, koalaUserPos.z - outPos.z);
+}
+
 function toggleKoalaHug(forceMode = null) {
-  if (forceMode) {
-    koalaHugMode = forceMode;
-  } else if (koalaHugMode === "none" || koalaHugMode === "returning") {
-    // Salva la posizione di casa prima di venire ad abbracciarti!
+  const nextMode = forceMode || (koalaHugMode === "none" || koalaHugMode === "returning" ? "hugging" : "returning");
+  if (nextMode === "hugging") {
     if (koalaHugMode === "none") {
       koalaHomePos.copy(koala.group.position);
       koalaHomeRotY = koala.group.rotation.y;
     }
+    koalaFlyStartPos.copy(koala.group.position);
+    koalaFlyStartRotY = koala.group.rotation.y;
+    koalaFlyEndRotY = computeChestTarget(koalaFlyEndPos);
+    koalaFlyT = 0;
     koalaHugMode = "hugging";
-  } else {
+  } else if (nextMode === "returning") {
+    koalaFlyStartPos.copy(koala.group.position);
+    koalaFlyStartRotY = koala.group.rotation.y;
+    koalaFlyT = 0;
     koalaHugMode = "returning";
+  } else {
+    koalaHugMode = "none";
   }
   pulseHaptics(0.5, 80);
   if (koalaHugMode === "hugging") {
@@ -1938,6 +1962,7 @@ const koalaCamDir = new THREE.Vector3();
 const koalaTargetPos = new THREE.Vector3();
 
 function updateKoala(dt) {
+  const safeDt = Math.min(dt, 0.033);
   const xrCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
   xrCam.getWorldPosition(koalaUserPos);
 
@@ -1947,20 +1972,20 @@ function updateKoala(dt) {
     (drag2D && drag2D.key === "koala");
 
   if (koalaHugMode === "hugging" && !isGrabbed) {
-    xrCam.getWorldDirection(koalaCamDir);
-    koalaCamDir.y = 0;
-    if (koalaCamDir.lengthSq() < 0.001) koalaCamDir.set(0, 0, -1);
-    koalaCamDir.normalize();
-    koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.29 : 0.62);
-    koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.38 : koalaUserPos.y - 0.26;
-    koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 4.5));
-    const dx = koalaUserPos.x - koala.group.position.x;
-    const dz = koalaUserPos.z - koala.group.position.z;
-    if (Math.hypot(dx, dz) > 0.14) {
-      koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 5.0));
+    if (koalaFlyT < 1) {
+      koalaFlyT = Math.min(1, koalaFlyT + safeDt * 1.18); // ~0.85s smoothstep sincronizzato con le ossa!
+      const s = koalaFlyT * koalaFlyT * (3 - 2 * koalaFlyT);
+      koala.group.position.lerpVectors(koalaFlyStartPos, koalaFlyEndPos, s);
+      koala.group.rotation.y = lerpAngle(koalaFlyStartRotY, koalaFlyEndRotY, s);
+    } else {
+      // Una volta arrivato, segue solo se ti sposti davvero (>8 cm), così i micro-movimenti testa non lo fanno tremare!
+      const targetYaw = computeChestTarget(koalaTargetPos);
+      if (koala.group.position.distanceTo(koalaTargetPos) > 0.08) {
+        koala.group.position.lerp(koalaTargetPos, Math.min(1, safeDt * 2.4));
+        koala.group.rotation.y = lerpAngle(koala.group.rotation.y, targetYaw, Math.min(1, safeDt * 2.4));
+      }
     }
   } else if (koalaHugMode === "returning" && !isGrabbed) {
-    // Se abbiamo una roomAnchor attiva, calcola la posizione di casa aggiornata rispetto all'ancora!
     const data = readSavedLayout();
     if (data.koala && data.koala.anchorRel && lastAnchorFrame) {
       const world = fromAnchorRel(data.koala.anchorRel, lastAnchorFrame);
@@ -1969,10 +1994,11 @@ function updateKoala(dt) {
         koalaHomeRotY = world.rotY;
       }
     }
-    koala.group.position.lerp(koalaHomePos, Math.min(1, dt * 5.5));
-    koala.group.rotation.y = lerpAngle(koala.group.rotation.y, koalaHomeRotY, Math.min(1, dt * 5.5));
-    const angDiff = Math.abs(Math.atan2(Math.sin(koalaHomeRotY - koala.group.rotation.y), Math.cos(koalaHomeRotY - koala.group.rotation.y)));
-    if (koala.group.position.distanceTo(koalaHomePos) < 0.008 && angDiff < 0.025) {
+    koalaFlyT = Math.min(1, koalaFlyT + safeDt * 1.18);
+    const s = koalaFlyT * koalaFlyT * (3 - 2 * koalaFlyT);
+    koala.group.position.lerpVectors(koalaFlyStartPos, koalaHomePos, s);
+    koala.group.rotation.y = lerpAngle(koalaFlyStartRotY, koalaHomeRotY, s);
+    if (koalaFlyT >= 1) {
       koala.group.position.copy(koalaHomePos);
       koala.group.rotation.y = koalaHomeRotY;
       koalaHugMode = "none";
@@ -1980,7 +2006,7 @@ function updateKoala(dt) {
   }
 
   const animState = koalaHugMode === "hugging" ? "hugged" : "idle";
-  koala.update(dt, animState, koalaUserPos);
+  koala.update(safeDt, animState, koalaUserPos);
 }
 
 async function boot() {
