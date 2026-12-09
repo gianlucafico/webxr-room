@@ -630,6 +630,36 @@ let snapEnabled = false; // OFF di default: posizionamento 100% libero senza rib
 let saveBtnTimer = null;
 let updatePanelStatus = () => {};
 
+// Lucchetti per bloccare singoli oggetti ("asset:<id>" o "koala")
+const lockedKeys = new Set();
+const lockBtnMeshes = new Map(); // key -> THREE.Mesh
+
+function isLocked(key) {
+  return Boolean(key && lockedKeys.has(key));
+}
+
+function refreshLockButtonVisual(key) {
+  const btn = lockBtnMeshes.get(key);
+  if (!btn?.userData?.setStyle) return;
+  if (lockedKeys.has(key)) {
+    btn.userData.setStyle("🔒", "#991b1b", "#fca5a5");
+  } else {
+    btn.userData.setStyle("🔓", "#0f172a", "#38bdf8");
+  }
+}
+
+function toggleLock(key) {
+  if (!key) return;
+  if (lockedKeys.has(key)) lockedKeys.delete(key);
+  else lockedKeys.add(key);
+  refreshLockButtonVisual(key);
+  const data = readSavedLayout();
+  data.locked = Array.from(lockedKeys);
+  persistLayoutData(data);
+  pulseHaptics(0.45, 70);
+  setStatus(lockedKeys.has(key) ? "🔒 Oggetto bloccato!" : "🔓 Oggetto sbloccato!", lockedKeys.has(key) ? "#fca5a5" : "#86efac");
+}
+
 function setStatus(msg, color = "#cbd5e1") {
   statusText.textContent = msg;
   updatePanelStatus(msg, color);
@@ -862,6 +892,11 @@ function saveEntireRoom() {
 
 function loadLayout() {
   const data = readSavedLayout();
+  lockedKeys.clear();
+  if (Array.isArray(data.locked)) {
+    for (const k of data.locked) lockedKeys.add(k);
+  }
+  for (const k of lockBtnMeshes.keys()) refreshLockButtonVisual(k);
   if (data.reader && Array.isArray(data.reader.pos)) {
     readerGroup.position.fromArray(data.reader.pos);
     readerGroup.rotation.y = data.reader.rotY || 0;
@@ -978,15 +1013,23 @@ function buildCatalogPanel() {
   titleMesh.position.set(0, 0.32, 0.008);
   catalogGroup.add(titleMesh);
 
-  // 9 bottoni in griglia 2x5
+  // 9 bottoni in griglia 2x5 con lucchetto 🔒/🔓 subito accanto al nome di ogni oggetto!
   ASSET_CATALOG.forEach((asset, idx) => {
     const col = idx % 2;
     const row = Math.floor(idx / 2);
-    const bx = col === 0 ? -0.105 : 0.105;
     const by = 0.235 - row * 0.064;
-    const btn = makeActionButton(asset.label, bx, by, 0.010, "toggleAsset", 0.195);
+    const nameX = col === 0 ? -0.128 : 0.082;
+    const lockX = col === 0 ? -0.028 : 0.182;
+    const btn = makeActionButton(asset.label, nameX, by, 0.010, "toggleAsset", 0.148);
     btn.userData.assetId = asset.id;
     catalogGroup.add(btn);
+
+    const lKey = `asset:${asset.id}`;
+    const lockBtn = makeActionButton("🔓", lockX, by, 0.010, "toggleLock", 0.044);
+    lockBtn.userData.lockKey = lKey;
+    lockBtnMeshes.set(lKey, lockBtn);
+    refreshLockButtonVisual(lKey);
+    catalogGroup.add(lockBtn);
   });
 
   // Riga gestione oggetti
@@ -1012,8 +1055,13 @@ function buildCatalogPanel() {
   catalogGroup.add(snapBtnMesh);
   catalogGroup.add(makeActionButton("🔄 Gira 180°", 0.105, -0.390, 0.010, "flip180", 0.195));
 
-  // Azioni rapide Koala + Menu + Salva Stanza (VERDE) + Reset
-  catalogGroup.add(makeActionButton("🐨 Koala", -0.105, -0.462, 0.010, "toggleKoalaHug", 0.195));
+  // Azioni rapide Koala (+ lucchetto Koala) + Menu + Salva Stanza (VERDE) + Reset
+  catalogGroup.add(makeActionButton("🐨 Abbraccio", -0.128, -0.462, 0.010, "toggleKoalaHug", 0.148));
+  const koalaLockBtn = makeActionButton("🔓", -0.028, -0.462, 0.010, "toggleLock", 0.044);
+  koalaLockBtn.userData.lockKey = "koala";
+  lockBtnMeshes.set("koala", koalaLockBtn);
+  refreshLockButtonVisual("koala");
+  catalogGroup.add(koalaLockBtn);
   catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.462, 0.010, "grabCatalog", 0.195));
   saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.534, 0.010, "saveRoom", 0.195, 0x15803d);
   catalogGroup.add(saveRoomBtnMesh);
@@ -1080,6 +1128,10 @@ function saveAssetPose(id) {
 }
 
 function removeAsset(id) {
+  if (isLocked(`asset:${id}`)) {
+    setStatus("🔒 Oggetto bloccato! Sblocca prima col lucchetto.", "#fca5a5");
+    return;
+  }
   const entry = placedAssets.get(id);
   if (!entry) return;
   scene.remove(entry.group);
@@ -1100,6 +1152,10 @@ function removeAsset(id) {
 function scaleSelectedAsset(factor) {
   if (!selectedAssetId || !placedAssets.has(selectedAssetId)) {
     statusText.textContent = "Tocca o sposta prima un oggetto 3D per ridimensionarlo.";
+    return;
+  }
+  if (isLocked(`asset:${selectedAssetId}`)) {
+    setStatus("🔒 Oggetto bloccato! Sblocca prima col lucchetto.", "#fca5a5");
     return;
   }
   const entry = placedAssets.get(selectedAssetId);
@@ -1178,6 +1234,10 @@ async function spawnAllAssets() {
 }
 
 function startGrab(key, controller) {
+  if (isLocked(key)) {
+    setStatus("🔒 Oggetto bloccato! Tocca 🔒 nel menu per sbloccarlo.", "#fca5a5");
+    return;
+  }
   const group = getGroupByKey(key);
   if (!group) return;
   if (key.startsWith("asset:")) selectedAssetId = key.slice(6);
@@ -1209,9 +1269,10 @@ function endGrab(controller) {
 
 function handleAction(hitObj, sourceController = null) {
   if (!hitObj) return;
-  const { action, bookIndex, bookId, assetId } = hitObj.userData || {};
+  const { action, bookIndex, bookId, assetId, lockKey } = hitObj.userData || {};
   if (action === "physicalBook") openBook(bookIndex);
   else if (action === "koala" || action === "toggleKoalaHug") toggleKoalaHug();
+  else if (action === "toggleLock") toggleLock(lockKey);
   else if (action === "nextPage" && readerGroup.visible) triggerFlip(1);
   else if (action === "prevPage" && readerGroup.visible) triggerFlip(-1);
   else if ((action === "closeBook" || action === "backToShelf") && readerGroup.visible) closeBook();
@@ -1221,14 +1282,23 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "grabCatalog" && sourceController) startGrab("catalog", sourceController);
   else if (action === "grabAsset") {
     selectedAssetId = assetId;
-    if (sourceController) startGrab(`asset:${assetId}`, sourceController);
-    else statusText.textContent = `Selezionato "${placedAssets.get(assetId)?.def.label || assetId}". Usa Scala -/+ o Grip per spostarlo.`;
+    if (isLocked(`asset:${assetId}`)) {
+      setStatus(`🔒 "${placedAssets.get(assetId)?.def.label || assetId}" è bloccato!`, "#fca5a5");
+    } else if (sourceController) {
+      startGrab(`asset:${assetId}`, sourceController);
+    } else {
+      statusText.textContent = `Selezionato "${placedAssets.get(assetId)?.def.label || assetId}". Usa Scala -/+ o Grip per spostarlo.`;
+    }
   }
   else if (action === "toggleAsset") {
     const def = ASSET_CATALOG.find((a) => a.id === assetId);
     if (def) {
-      if (placedAssets.has(assetId) && selectedAssetId === assetId) removeAsset(assetId);
-      else spawnAsset(def, null, placedAssets.size);
+      if (placedAssets.has(assetId) && selectedAssetId === assetId) {
+        if (isLocked(`asset:${assetId}`)) setStatus(`🔒 "${def.label}" bloccato!`, "#fca5a5");
+        else removeAsset(assetId);
+      } else {
+        spawnAsset(def, null, placedAssets.size);
+      }
     }
   }
   else if (action === "spawnAllAssets") spawnAllAssets();
@@ -1289,7 +1359,6 @@ for (let i = 0; i < 2; i++) {
     if (hits.length > 0 && hits[0].object.userData?.action === "grabAsset") {
       startGrab(`asset:${hits[0].object.userData.assetId}`, controller);
     } else if (hits.length > 0 && hits[0].object.userData?.action === "koala") {
-      koalaHugMode = "none";
       startGrab("koala", controller);
     } else if (hits.length > 0 && hits[0].object.userData?.action === "physicalBook") {
       selectedBookId = hits[0].object.userData.bookId;
@@ -1346,10 +1415,13 @@ function findGrabTargetAt(pos) {
     if (act === "grabAsset" || act === "physicalBook" || act === "koala" || act === "grabReader" || act === "grabCatalog") {
       box.setFromObject(target).expandByScalar(0.09);
       if (box.containsPoint(pos)) {
-        if (act === "grabAsset") return `asset:${target.userData.assetId}`;
-        if (act === "physicalBook") return `book:${target.userData.bookId}`;
-        if (act === "koala") return "koala";
-        return act.replace("grab", "").toLowerCase();
+        let k;
+        if (act === "grabAsset") k = `asset:${target.userData.assetId}`;
+        else if (act === "physicalBook") k = `book:${target.userData.bookId}`;
+        else if (act === "koala") k = "koala";
+        else k = act.replace("grab", "").toLowerCase();
+        if (isLocked(k)) continue;
+        return k;
       }
     }
   }
@@ -1505,6 +1577,10 @@ function moveSelected(dx, dy, dz, dRotY = 0) {
     key = "koala";
   }
   if (!grp) return;
+  if (isLocked(key)) {
+    setStatus("🔒 Oggetto bloccato! Sblocca prima col lucchetto.", "#fca5a5");
+    return;
+  }
 
   // Spostamento relativo a dove stai guardando (super intuitivo in Passthrough!)
   const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
@@ -1550,6 +1626,11 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
       key = "koala";
     } else {
       key = act.replace("grab", "").toLowerCase();
+    }
+    if (isLocked(key)) {
+      if (act === "koala") handleAction(hitObj);
+      else setStatus("🔒 Oggetto bloccato! Sblocca prima col lucchetto.", "#fca5a5");
+      return;
     }
     const grp = getGroupByKey(key);
     if (grp) {
@@ -1758,109 +1839,29 @@ koala.group.rotation.y = DEFAULT_KOALA_POSE.rotY;
 scene.add(koala.group);
 interactables.push(koala.hitMesh);
 
-let koalaHugMode = "none"; // "none" | "twoHands" | "chest"
+let koalaHugMode = "none"; // "none" | "hug" (animazione abbraccio sul posto con Trigger!)
 
 function toggleKoalaHug(forceMode = null) {
   if (forceMode) {
     koalaHugMode = forceMode;
   } else {
-    koalaHugMode = koalaHugMode === "none" ? "chest" : "none";
+    koalaHugMode = koalaHugMode === "none" ? "hug" : "none";
   }
+  pulseHaptics(0.45, 70);
   if (koalaHugMode === "none") {
-    snapToRoomSurface(koala.group, "koala");
-    saveLayout("koala");
-    statusText.textContent = "Hai rimesso giù il Koala! Avvicinati o toccalo per abbracciarlo di nuovo.";
+    setStatus("🐨 Koala in posizione normale!", "#7dd3fc");
   } else {
-    statusText.textContent = "Stai abbracciando il Koala! 🐨❤️ Toccalo di nuovo o apri le braccia per rimetterlo giù.";
+    setStatus("🐨❤️ Koala in posa abbraccio! (Premi Trigger per tornare normale)", "#f9a8d4");
   }
-}
-
-function getHandOrControllerPos(idx, out) {
-  const hand = hands[idx];
-  const wrist = hand?.joints?.["wrist"];
-  if (wrist) {
-    wrist.getWorldPosition(out);
-    if (out.lengthSq() > 0.0001) return true;
-  }
-  const ctrl = controllers[idx];
-  if (ctrl) {
-    ctrl.getWorldPosition(out);
-    if (out.lengthSq() > 0.0001) return true;
-  }
-  return false;
 }
 
 const koalaUserPos = new THREE.Vector3();
-const koalaCamDir = new THREE.Vector3();
-const koalaTargetPos = new THREE.Vector3();
-const koalaHandL = new THREE.Vector3();
-const koalaHandR = new THREE.Vector3();
-
-function lerpAngle(a, b, t) {
-  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * t;
-}
 
 function updateKoala(dt) {
   const xrCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
   xrCam.getWorldPosition(koalaUserPos);
 
-  const isGrabbed =
-    (grabState && grabState.key === "koala") ||
-    (handGrab && handGrab.key === "koala") ||
-    (drag2D && drag2D.key === "koala");
-
-  // Rilevamento abbraccio naturale con entrambe le mani/controller in WebXR
-  if (renderer.xr.isPresenting && !isGrabbed) {
-    const hasL = getHandOrControllerPos(0, koalaHandL);
-    const hasR = getHandOrControllerPos(1, koalaHandR);
-    if (hasL && hasR) {
-      const handDist = koalaHandL.distanceTo(koalaHandR);
-      const mid = koalaTargetPos.copy(koalaHandL).add(koalaHandR).multiplyScalar(0.5);
-      const midToKoala = mid.distanceTo(koala.group.position);
-      if (koalaHugMode === "none" && handDist < 0.48 && midToKoala < 0.34) {
-        koalaHugMode = "twoHands";
-        statusText.textContent = "Abbraccio a due mani! 🐨❤️ Muovi le braccia per cullare il Koala.";
-      } else if (koalaHugMode === "twoHands") {
-        if (handDist > 0.72) {
-          koalaHugMode = "none";
-          snapToRoomSurface(koala.group, "koala");
-          saveLayout("koala");
-          statusText.textContent = "Koala riappoggiato con cura!";
-        } else {
-          mid.y -= 0.08;
-          koala.group.position.lerp(mid, Math.min(1, dt * 10));
-          const dx = koalaUserPos.x - koala.group.position.x;
-          const dz = koalaUserPos.z - koala.group.position.z;
-          if (Math.hypot(dx, dz) > 0.12) {
-            koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 8));
-          }
-        }
-      }
-    }
-  }
-
-  if (koalaHugMode === "chest" && !isGrabbed) {
-    xrCam.getWorldDirection(koalaCamDir);
-    koalaCamDir.y = 0;
-    if (koalaCamDir.lengthSq() < 0.001) koalaCamDir.set(0, 0, -1);
-    koalaCamDir.normalize();
-    koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.36 : 0.72);
-    koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.30 : koalaUserPos.y - 0.24;
-    koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 7));
-    const dx = koalaUserPos.x - koala.group.position.x;
-    const dz = koalaUserPos.z - koala.group.position.z;
-    if (Math.hypot(dx, dz) > 0.12) {
-      koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 7));
-    }
-  }
-
-  const distToUser = koala.group.position.distanceTo(koalaUserPos);
-  let animState = "idle";
-  if (isGrabbed || koalaHugMode !== "none") animState = "hugged";
-  else if (renderer.xr.isPresenting && distToUser < 0.90) animState = "reaching";
-
+  const animState = koalaHugMode === "hug" ? "hugged" : "idle";
   koala.update(dt, animState, koalaUserPos);
 }
 
@@ -1939,8 +1940,8 @@ function applyAllAnchorRelObjects(aFrame) {
 
   const applyOne = (key, entryData) => {
     if (!entryData || !entryData.anchorRel) return;
-    // Non sovrascrivere mentre l'utente sta afferrando/spostando quell'oggetto o abbracciando il koala!
-    if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key) || (key === "koala" && koalaHugMode !== "none")) return;
+    // Non sovrascrivere mentre l'utente sta afferrando/spostando quell'oggetto!
+    if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key)) return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromAnchorRel(entryData.anchorRel, aFrame);
@@ -1968,13 +1969,14 @@ function applyAllAnchorRelObjects(aFrame) {
 }
 
 let pendingFinishSaveAfterAnchor = false;
+let anchorRestoreAttempts = 0;
 
 function handleAnchors(frame) {
   const session = renderer.xr.getSession();
   const refSpace = renderer.xr.getReferenceSpace();
   if (!session || !refSpace) return;
 
-  // 1. Ripristino dell'UNICA Persistent Room Anchor al rientro nella stanza
+  // 1. Ripristino dell'UNICA Persistent Room Anchor con retry automatico (se il Quest 3 sta ancora riconoscendo la stanza)
   if (pendingAnchorRestore && !anchorBusy) {
     pendingAnchorRestore = false;
     const saved = readSavedLayout();
@@ -1984,11 +1986,20 @@ function handleAnchors(frame) {
       session.restorePersistentAnchor(uuid)
         .then((anchor) => {
           roomAnchor = anchor;
+          anchorRestoreAttempts = 0;
           setStatus("✅ Ancora stanza trovata! Riposiziono...", "#86efac");
         })
         .catch(() => {
           roomAnchor = null;
-          setStatus("⚠ Ancora scaduta: riposiziona e premi Salva", "#fde047");
+          anchorRestoreAttempts++;
+          if (anchorRestoreAttempts <= 3) {
+            setStatus(`⏳ Riconoscimento stanza (${anchorRestoreAttempts}/3)...`, "#fde047");
+            setTimeout(() => {
+              if (!roomAnchor && renderer.xr.isPresenting) pendingAnchorRestore = true;
+            }, 1500);
+          } else {
+            setStatus("⚠ Stanza non riconosciuta: premi 💾 Salva", "#fb923c");
+          }
         })
         .finally(() => { anchorBusy = false; });
     } else if (!uuid) {
