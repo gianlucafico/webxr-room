@@ -532,6 +532,9 @@ function tiltOpenBook(deltaX) {
 }
 
 function openBook(idx) {
+  if (openBookId && readerGroup.visible) {
+    saveLayout(getCurrentReaderKey());
+  }
   if (openBookId && physicalBooks.has(openBookId)) {
     physicalBooks.get(openBookId).group.visible = true;
   }
@@ -544,18 +547,36 @@ function openBook(idx) {
     entry.group.visible = false;
     const allSaved = readSavedLayout();
     const saved = allSaved[rKey];
+    let placed = false;
+
+    // 1. Priorità massima: posizione ancorata alla roomAnchor (stabile tra sessioni e recenter!)
     if (saved && saved.anchorRel && lastAnchorFrame) {
       const world = fromAnchorRel(saved.anchorRel, lastAnchorFrame);
       if (world) {
         readerGroup.position.set(world.pos[0], world.pos[1], world.pos[2]);
         readerGroup.rotation.y = world.rotY;
         readerGroup.rotation.x = typeof saved.rotX === "number" ? saved.rotX : -0.45;
+        placed = true;
       }
-    } else if (saved && Array.isArray(saved.pos)) {
+    }
+    // 2. Fallback roccioso: offset salvato rispetto al libro chiuso sul tavolo!
+    if (!placed && saved && saved.bookRel) {
+      const bq = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, entry.group.rotation.y);
+      _tmpVecA.set(saved.bookRel.pos[0], saved.bookRel.pos[1], saved.bookRel.pos[2]).applyQuaternion(bq).add(entry.group.position);
+      readerGroup.position.copy(_tmpVecA);
+      readerGroup.rotation.y = entry.group.rotation.y + (saved.bookRel.rotY || 0);
+      readerGroup.rotation.x = typeof saved.rotX === "number" ? saved.rotX : -0.45;
+      placed = true;
+    }
+    // 3. Solo in anteprima 2D (non AR!) usa saved.pos; in AR mai usare un vecchio local-floor scaduto!
+    if (!placed && !renderer.xr.isPresenting && saved && Array.isArray(saved.pos)) {
       readerGroup.position.fromArray(saved.pos);
       readerGroup.rotation.y = saved.rotY || 0;
       readerGroup.rotation.x = typeof saved.rotX === "number" ? saved.rotX : -0.45;
-    } else {
+      placed = true;
+    }
+    // 4. Prima apertura: sopra il libro chiuso sul tavolo
+    if (!placed) {
       readerGroup.position.set(
         entry.group.position.x,
         Math.max(entry.group.position.y + 0.24, 1.05),
@@ -570,10 +591,13 @@ function openBook(idx) {
   flipPivot.visible = false;
   refreshSpreadTextures();
   readerGroup.visible = true;
-  setStatus(`📖 "${currentBook.title}" aperto (usa Grip o ∠ per inclinare)`, "#7dd3fc");
+  setStatus(`📖 "${currentBook.title}" aperto (Grip o ∠ per posizionare)`, "#7dd3fc");
 }
 
 function closeBook() {
+  if (openBookId && readerGroup.visible) {
+    saveLayout(getCurrentReaderKey());
+  }
   readerGroup.visible = false;
   if (openBookId && physicalBooks.has(openBookId)) {
     physicalBooks.get(openBookId).group.visible = true;
@@ -844,6 +868,21 @@ function applyRoomRelativeLayout() {
   }
 }
 
+function computeBookRel(bookId, posArr, rotY) {
+  const entry = physicalBooks.get(bookId);
+  if (!entry) return null;
+  const bqInv = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, -entry.group.rotation.y);
+  _tmpVecA.set(
+    posArr[0] - entry.group.position.x,
+    posArr[1] - entry.group.position.y,
+    posArr[2] - entry.group.position.z
+  ).applyQuaternion(bqInv);
+  return {
+    pos: [_tmpVecA.x, _tmpVecA.y, _tmpVecA.z],
+    rotY: rotY - entry.group.rotation.y,
+  };
+}
+
 function saveLayout(key) {
   const data = readSavedLayout();
   const grp = getGroupByKey(key);
@@ -852,11 +891,13 @@ function saveLayout(key) {
   const anchorRel = toAnchorRel(posArr, grp.rotation.y);
   const roomRel = toRoomRel(posArr, grp.rotation.y);
   const isReaderKey = key === "reader" || key.startsWith("reader:");
+  const bookRel = key.startsWith("reader:") ? computeBookRel(key.slice(7), posArr, grp.rotation.y) : null;
   data[key] = {
     pos: posArr,
     rotY: grp.rotation.y,
     ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
     ...(anchorRel ? { anchorRel } : {}),
+    ...(bookRel ? { bookRel } : {}),
     ...(roomRel ? { roomRel } : {}),
   };
   if (key === "koala" && koalaHugMode === "none") {
@@ -867,7 +908,7 @@ function saveLayout(key) {
   if (renderer.xr.isPresenting && !roomAnchor) {
     pendingSaveRoomInXR = true;
   }
-  setStatus("Posizione salvata!", "#86efac");
+  setStatus(isReaderKey ? "📖 Posizione fotolibro salvata!" : "Posizione salvata!", "#86efac");
 }
 
 function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
@@ -883,11 +924,13 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
     const anchorRel = toAnchorRel(posArr, rotY, aFrame);
     const roomRel = toRoomRel(posArr, rotY);
     const isReaderKey = k === "reader" || k.startsWith("reader:");
+    const bookRel = k.startsWith("reader:") ? computeBookRel(k.slice(7), posArr, rotY) : null;
     data[k] = {
       pos: posArr,
       rotY,
       ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
       ...(anchorRel ? { anchorRel } : {}),
+      ...(bookRel ? { bookRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
     count++;
@@ -896,12 +939,20 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   saveKey("koala");
   saveKey("catalog");
   for (const id of physicalBooks.keys()) saveKey(`book:${id}`);
-  // Aggiorna anchorRel anche per gli altri fotolibri aperti già salvati in precedenza
+  // Ricalcola sempre anchorRel per gli altri fotolibri aperti a partire dal loro bookRel sul libro chiuso!
   if (aFrame) {
     for (const id of physicalBooks.keys()) {
       const rk = `reader:${id}`;
-      if (rk !== getCurrentReaderKey() && data[rk] && Array.isArray(data[rk].pos) && !data[rk].anchorRel) {
-        data[rk].anchorRel = toAnchorRel(data[rk].pos, data[rk].rotY || 0, aFrame);
+      const entry = physicalBooks.get(id);
+      if (rk !== getCurrentReaderKey() && data[rk] && entry) {
+        if (data[rk].bookRel) {
+          const bq = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, entry.group.rotation.y);
+          _tmpVecA.set(data[rk].bookRel.pos[0], data[rk].bookRel.pos[1], data[rk].bookRel.pos[2]).applyQuaternion(bq).add(entry.group.position);
+          const worldRotY = entry.group.rotation.y + (data[rk].bookRel.rotY || 0);
+          data[rk].anchorRel = toAnchorRel([_tmpVecA.x, _tmpVecA.y, _tmpVecA.z], worldRotY, aFrame);
+        } else if (Array.isArray(data[rk].pos) && !data[rk].anchorRel) {
+          data[rk].anchorRel = toAnchorRel(data[rk].pos, data[rk].rotY || 0, aFrame);
+        }
       }
     }
   }
@@ -1416,17 +1467,20 @@ for (let i = 0; i < 2; i++) {
     raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
     const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
     const hits = raycaster.intersectObjects(activeTargets, false);
-    if (hits.length > 0 && hits[0].object.userData?.action === "grabAsset") {
+    const hitAct = hits.length > 0 ? hits[0].object.userData?.action : null;
+    if (hitAct === "grabReader" || hitAct === "nextPage" || hitAct === "prevPage" || hitAct === "closeBook" || hitAct === "tiltReaderUp" || hitAct === "tiltReaderDown") {
+      startGrab("reader", controller);
+    } else if (hitAct === "grabAsset") {
       startGrab(`asset:${hits[0].object.userData.assetId}`, controller);
-    } else if (hits.length > 0 && hits[0].object.userData?.action === "koala") {
+    } else if (hitAct === "koala") {
       startGrab("koala", controller);
-    } else if (hits.length > 0 && hits[0].object.userData?.action === "physicalBook") {
+    } else if (hitAct === "physicalBook") {
       selectedBookId = hits[0].object.userData.bookId;
       startGrab(`book:${selectedBookId}`, controller);
-    } else if (selectedAssetId && placedAssets.has(selectedAssetId)) {
-      startGrab(`asset:${selectedAssetId}`, controller);
     } else if (readerGroup.visible) {
       startGrab("reader", controller);
+    } else if (selectedAssetId && placedAssets.has(selectedAssetId)) {
+      startGrab(`asset:${selectedAssetId}`, controller);
     } else if (selectedBookId && physicalBooks.has(selectedBookId)) {
       startGrab(`book:${selectedBookId}`, controller);
     }
@@ -2144,14 +2198,10 @@ function handleAnchors(frame) {
         .catch(() => {
           roomAnchor = null;
           anchorRestoreAttempts++;
-          if (anchorRestoreAttempts <= 3) {
-            setStatus(`⏳ Riconoscimento stanza (${anchorRestoreAttempts}/3)...`, "#fde047");
-            setTimeout(() => {
-              if (!roomAnchor && renderer.xr.isPresenting) pendingAnchorRestore = true;
-            }, 1500);
-          } else {
-            setStatus("⚠ Stanza non riconosciuta: premi 💾 Salva", "#fb923c");
-          }
+          setStatus(`⏳ Cerco stanza (${anchorRestoreAttempts}) — guarda al centro...`, "#fde047");
+          setTimeout(() => {
+            if (!roomAnchor && renderer.xr.isPresenting) pendingAnchorRestore = true;
+          }, 1800);
         })
         .finally(() => { anchorBusy = false; });
     } else if (!uuid) {
