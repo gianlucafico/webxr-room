@@ -451,36 +451,45 @@ function applyPageCurl(progress) {
   }
 }
 
-// Bottoni 3D sotto il libro (Prec / Libreria / Succ / Sposta)
+// Bottoni 3D con stile dinamico (es. flash VERDE su Salva Stanza!)
 function makeActionButton(label, x, y, z, action, width = 0.14, color = 0x1e293b) {
   const c = document.createElement("canvas");
   c.width = Math.round(256 * (width / 0.14));
   c.height = 80;
   const ctx = c.getContext("2d");
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, c.width, c.height);
-  ctx.strokeStyle = action.startsWith("grab") ? "#f59e0b" : "#38bdf8";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "bold 28px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, c.width / 2, c.height / 2);
-
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+
+  const defaultBg = action === "saveRoom" ? "#14532d" : "#0f172a";
+  const defaultBorder = action === "saveRoom" ? "#4ade80" : action.startsWith("grab") ? "#f59e0b" : "#38bdf8";
+
+  function drawBtn(text, bg = defaultBg, border = defaultBorder, textColor = "#f8fafc") {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 5;
+    ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
+    ctx.fillStyle = textColor;
+    ctx.font = "bold 28px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, c.width / 2, c.height / 2);
+    tex.needsUpdate = true;
+  }
+  drawBtn(label);
+
   const mat = new THREE.MeshBasicMaterial({ map: tex });
+  const sideMat = new THREE.MeshBasicMaterial({ color });
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, 0.044, 0.012), [
-    new THREE.MeshBasicMaterial({ color }),
-    new THREE.MeshBasicMaterial({ color }),
-    new THREE.MeshBasicMaterial({ color }),
-    new THREE.MeshBasicMaterial({ color }),
-    mat,
-    new THREE.MeshBasicMaterial({ color }),
+    sideMat, sideMat, sideMat, sideMat, mat, sideMat,
   ]);
   mesh.position.set(x, y, z);
-  mesh.userData = { action };
+  mesh.userData = {
+    action,
+    defaultLabel: label,
+    setStyle: (t, bg, border) => drawBtn(t, bg, border),
+    resetStyle: () => drawBtn(label),
+  };
   interactables.push(mesh);
   return mesh;
 }
@@ -605,12 +614,68 @@ const controllers = [];
 const hands = [];
 const pointerDots = [];
 
-// Stato presa e spostamento
+// Stato presa e spostamento + Single Persistent Room Anchor (__room_root__)
 let grabState = null; // { group, key, controller, offsetPos, startCtrlYaw, startGroupYaw }
-const anchors = {};
-const pendingAnchorSaves = new Set(); // coda di chiavi da ancorare persistentemente su Quest 3
+let roomAnchor = null;           // Unica XRAnchor persistente per tutta la stanza Quest 3!
+let lastAnchorFrame = null;      // { pos: [x,y,z], yaw: number } dell'ancora stanza nel frame corrente
 let pendingAnchorRestore = false;
+let pendingSaveRoomInXR = false;
+let anchorBusy = false;
 let roomRelApplied = false;
+const restoredKeys = new Set();  // Chiavi già riposizionate rispetto all'ancora stanza
+
+let saveRoomBtnMesh = null;
+let saveBtnTimer = null;
+let updatePanelStatus = () => {};
+
+function setStatus(msg, color = "#cbd5e1") {
+  statusText.textContent = msg;
+  updatePanelStatus(msg, color);
+}
+
+function pulseHaptics(intensity = 0.65, durationMs = 110) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources) {
+    const act = src.gamepad?.hapticActuators?.[0];
+    if (act && typeof act.pulse === "function") {
+      try { act.pulse(intensity, durationMs); } catch (_) {}
+    }
+  }
+}
+
+function flashSaveButton(label, bg = "#16a34a", border = "#86efac", durationMs = 2800) {
+  if (!saveRoomBtnMesh?.userData?.setStyle) return;
+  saveRoomBtnMesh.userData.setStyle(label, bg, border);
+  clearTimeout(saveBtnTimer);
+  saveBtnTimer = setTimeout(() => {
+    saveRoomBtnMesh?.userData?.resetStyle?.();
+  }, durationMs);
+}
+
+function toAnchorRel(posArr, rotY, aFrame = lastAnchorFrame) {
+  if (!aFrame) return null;
+  const dx = posArr[0] - aFrame.pos[0];
+  const dy = posArr[1] - aFrame.pos[1];
+  const dz = posArr[2] - aFrame.pos[2];
+  const c = Math.cos(-aFrame.yaw);
+  const s = Math.sin(-aFrame.yaw);
+  return {
+    pos: [dx * c + dz * s, dy, -dx * s + dz * c],
+    rotY: rotY - aFrame.yaw,
+  };
+}
+
+function fromAnchorRel(rel, aFrame = lastAnchorFrame) {
+  if (!aFrame || !rel || !Array.isArray(rel.pos)) return null;
+  const [rx, ry, rz] = rel.pos;
+  const c = Math.cos(aFrame.yaw);
+  const s = Math.sin(aFrame.yaw);
+  return {
+    pos: [aFrame.pos[0] + rx * c + rz * s, aFrame.pos[1] + ry, aFrame.pos[2] - rx * s + rz * c],
+    rotY: (rel.rotY || 0) + aFrame.yaw,
+  };
+}
 
 function readSavedLayout() {
   try {
@@ -679,21 +744,24 @@ function fromRoomRel(rel) {
 }
 
 function applyRoomRelativeLayout() {
-  if (roomRelApplied) return;
+  // Usa il fallback roomRel SOLO se non abbiamo una Persistent Anchor attiva!
+  if (roomRelApplied || roomAnchor || lastAnchorFrame) return;
   const rf = getRoomFrame();
   if (!rf) return;
-  roomRelApplied = true;
   const data = readSavedLayout();
+  if (data.roomAnchorUuid) return; // aspetta il ripristino dell'ancora persistente!
+  roomRelApplied = true;
   let restored = 0;
 
   const applyOne = (key, entryData) => {
-    if (!entryData || !entryData.roomRel || anchors[key]) return;
+    if (!entryData || !entryData.roomRel || restoredKeys.has(key)) return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromRoomRel(entryData.roomRel);
     if (world) {
       grp.position.fromArray(world.pos);
       grp.rotation.y = world.rotY;
+      restoredKeys.add(key);
       restored++;
     }
   };
@@ -706,7 +774,7 @@ function applyRoomRelativeLayout() {
     for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
   }
   if (restored > 0) {
-    statusText.textContent = `Stanza riconosciuta! Ripristinati ${restored} oggetti nella tua scansione fisica.`;
+    setStatus(`Stanza allineata (${restored} ogg.)`, "#7dd3fc");
   }
 }
 
@@ -715,27 +783,38 @@ function saveLayout(key) {
   const grp = getGroupByKey(key);
   if (!grp) return;
   const posArr = grp.position.toArray();
+  const anchorRel = toAnchorRel(posArr, grp.rotation.y);
   const roomRel = toRoomRel(posArr, grp.rotation.y);
   data[key] = {
     pos: posArr,
     rotY: grp.rotation.y,
+    ...(anchorRel ? { anchorRel } : {}),
     ...(roomRel ? { roomRel } : {}),
   };
   persistLayoutData(data);
-  pendingAnchorSaves.add(key);
-  statusText.textContent = "Posizione salvata! Rimarrà qui anche alla prossima apertura.";
+  if (renderer.xr.isPresenting && !roomAnchor) {
+    pendingSaveRoomInXR = true;
+  }
+  setStatus("Posizione salvata!", "#86efac");
 }
 
-function saveEntireRoom() {
+function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   const data = readSavedLayout();
   data.assets = data.assets || {};
+  let count = 0;
   const saveKey = (k) => {
     const grp = getGroupByKey(k);
     if (!grp) return;
     const posArr = grp.position.toArray();
+    const anchorRel = toAnchorRel(posArr, grp.rotation.y, aFrame);
     const roomRel = toRoomRel(posArr, grp.rotation.y);
-    data[k] = { pos: posArr, rotY: grp.rotation.y, ...(roomRel ? { roomRel } : {}) };
-    pendingAnchorSaves.add(k);
+    data[k] = {
+      pos: posArr,
+      rotY: grp.rotation.y,
+      ...(anchorRel ? { anchorRel } : {}),
+      ...(roomRel ? { roomRel } : {}),
+    };
+    count++;
   };
   saveKey("reader");
   saveKey("koala");
@@ -743,17 +822,33 @@ function saveEntireRoom() {
   for (const id of physicalBooks.keys()) saveKey(`book:${id}`);
   for (const [id, entry] of placedAssets.entries()) {
     const posArr = entry.group.position.toArray();
+    const anchorRel = toAnchorRel(posArr, entry.group.rotation.y, aFrame);
     const roomRel = toRoomRel(posArr, entry.group.rotation.y);
     data.assets[id] = {
       pos: posArr,
       rotY: entry.group.rotation.y,
       scale: entry.scaleFactor,
+      ...(anchorRel ? { anchorRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
-    pendingAnchorSaves.add(`asset:${id}`);
+    count++;
   }
   persistLayoutData(data);
-  statusText.textContent = "✅ Stanza salvata! (Ancore Quest 3 + file locale + backup Drive)";
+  return { data, count };
+}
+
+function saveEntireRoom() {
+  pulseHaptics(0.7, 100);
+  if (renderer.xr.isPresenting) {
+    // In WebXR AR creiamo/aggiorniamo la Persistent Anchor unica dentro handleAnchors(frame)
+    flashSaveButton("⏳ Salvo...", "#b45309", "#fcd34d", 4000);
+    setStatus("⏳ Salvataggio Ancora Quest 3...", "#fde047");
+    pendingSaveRoomInXR = true;
+    return;
+  }
+  const { count } = writeAllObjectsToLayout(null);
+  flashSaveButton("✅ SALVATO!", "#16a34a", "#86efac", 2800);
+  setStatus(`✅ Salvati ${count} oggetti in locale!`, "#86efac");
 }
 
 function loadLayout() {
@@ -794,29 +889,29 @@ async function resetLayout() {
   koalaHugMode = "none";
   koala.group.position.set(...DEFAULT_KOALA_POSE.pos);
   koala.group.rotation.set(0, DEFAULT_KOALA_POSE.rotY, 0);
-  const anchorKeys = [
-    "reader", "koala", "catalog",
-    ...Array.from(physicalBooks.keys()).map((id) => `book:${id}`),
-    ...Array.from(placedAssets.keys()).map((id) => `asset:${id}`),
-  ];
   if (session && typeof session.deletePersistentAnchor === "function") {
-    for (const k of anchorKeys) {
-      if (data.anchors && data.anchors[k]) {
-        try { await session.deletePersistentAnchor(data.anchors[k]); } catch (_) {}
-      }
-      if (anchors[k]) {
-        try { anchors[k].delete(); } catch (_) {}
-        anchors[k] = null;
+    if (data.roomAnchorUuid) {
+      try { await session.deletePersistentAnchor(data.roomAnchorUuid); } catch (_) {}
+    }
+    if (data.anchors) {
+      for (const uuid of Object.values(data.anchors)) {
+        if (uuid) { try { await session.deletePersistentAnchor(uuid); } catch (_) {} }
       }
     }
   }
+  if (roomAnchor) {
+    try { roomAnchor.delete(); } catch (_) {}
+    roomAnchor = null;
+  }
+  lastAnchorFrame = null;
+  restoredKeys.clear();
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
   fetch("./api/layout", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
   }).catch(() => {});
-  statusText.textContent = "Posizione fotolibri ripristinata sul tavolo davanti a te.";
+  setStatus("↺ Stanza e ancore ripristinate!", "#fde047");
 }
 
 function getYaw(obj) {
@@ -852,12 +947,12 @@ catalogGroup.rotation.y = 0.42;
 scene.add(catalogGroup);
 
 function buildCatalogPanel() {
-  // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione in Passthrough
+  // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione + barra stato 3D
   const panelBg = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 0.96, 0.012),
-    new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.86 })
+    new THREE.BoxGeometry(0.46, 1.04, 0.012),
+    new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.88 })
   );
-  panelBg.position.set(0, -0.10, 0);
+  panelBg.position.set(0, -0.14, 0);
   catalogGroup.add(panelBg);
 
   // Titolo
@@ -902,11 +997,38 @@ function buildCatalogPanel() {
   catalogGroup.add(makeActionButton("⟲ Ruota", 0.052, -0.320, 0.010, "rotLeft", 0.096));
   catalogGroup.add(makeActionButton("⟳ Ruota", 0.156, -0.320, 0.010, "rotRight", 0.096));
 
-  // Azioni rapide Koala + Menu + Salva Stanza + Reset
+  // Azioni rapide Koala + Menu + Salva Stanza (VERDE) + Reset
   catalogGroup.add(makeActionButton("🐨 Koala", -0.105, -0.398, 0.010, "toggleKoalaHug", 0.195));
   catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.398, 0.010, "grabCatalog", 0.195));
-  catalogGroup.add(makeActionButton("💾 Salva Stanza", -0.105, -0.470, 0.010, "saveRoom", 0.195));
+  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.470, 0.010, "saveRoom", 0.195, 0x15803d);
+  catalogGroup.add(saveRoomBtnMesh);
   catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.470, 0.010, "resetPose", 0.195));
+
+  // Barra di stato 3D leggibile direttamente dentro il Quest 3!
+  const stC = document.createElement("canvas");
+  stC.width = 640; stC.height = 84;
+  const stCtx = stC.getContext("2d");
+  const stTex = new THREE.CanvasTexture(stC);
+  stTex.colorSpace = THREE.SRGBColorSpace;
+  const stMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.43, 0.056), new THREE.MeshBasicMaterial({ map: stTex }));
+  stMesh.position.set(0, -0.545, 0.009);
+  catalogGroup.add(stMesh);
+
+  updatePanelStatus = (msg, color = "#cbd5e1") => {
+    stCtx.fillStyle = "#020617";
+    stCtx.fillRect(0, 0, stC.width, stC.height);
+    stCtx.strokeStyle = color;
+    stCtx.lineWidth = 4;
+    stCtx.strokeRect(3, 3, stC.width - 6, stC.height - 6);
+    stCtx.fillStyle = color;
+    stCtx.font = "bold 24px sans-serif";
+    stCtx.textAlign = "center";
+    stCtx.textBaseline = "middle";
+    const text = String(msg || "").slice(0, 44);
+    stCtx.fillText(text, stC.width / 2, stC.height / 2);
+    stTex.needsUpdate = true;
+  };
+  updatePanelStatus("Pronto! Posiziona e premi 💾 Salva Stanza", "#7dd3fc");
 }
 
 function getGroupByKey(key) {
@@ -927,15 +1049,19 @@ function saveAssetPose(id) {
   const data = readSavedLayout();
   data.assets = data.assets || {};
   const posArr = entry.group.position.toArray();
+  const anchorRel = toAnchorRel(posArr, entry.group.rotation.y);
   const roomRel = toRoomRel(posArr, entry.group.rotation.y);
   data.assets[id] = {
     pos: posArr,
     rotY: entry.group.rotation.y,
     scale: entry.scaleFactor,
+    ...(anchorRel ? { anchorRel } : {}),
     ...(roomRel ? { roomRel } : {}),
   };
   persistLayoutData(data);
-  pendingAnchorSaves.add(`asset:${id}`);
+  if (renderer.xr.isPresenting && !roomAnchor) {
+    pendingSaveRoomInXR = true;
+  }
 }
 
 function removeAsset(id) {
@@ -1577,8 +1703,12 @@ async function initXR() {
     });
     renderer.xr.setSession(session);
     arBtn.style.display = "none";
+    roomAnchor = null;
+    lastAnchorFrame = null;
+    restoredKeys.clear();
     pendingAnchorRestore = true;
     roomRelApplied = false;
+    setStatus("AR attivo • Aggancio stanza in corso...", "#7dd3fc");
   };
 }
 initXR();
@@ -1752,69 +1882,144 @@ boot();
 // ============================================================================
 const clock = new THREE.Clock();
 
-async function handleAnchors(frame) {
+function extractAnchorFrame(anchorPose) {
+  const p = anchorPose.transform.position;
+  const o = anchorPose.transform.orientation;
+  tempQuat.set(o.x, o.y, o.z, o.w);
+  tempEuler.setFromQuaternion(tempQuat, "YXZ");
+  return { pos: [p.x, p.y, p.z], yaw: tempEuler.y };
+}
+
+function applyAllAnchorRelObjects(aFrame) {
+  const data = readSavedLayout();
+  let newlyRestored = 0;
+
+  const applyOne = (key, entryData) => {
+    if (!entryData || !entryData.anchorRel || restoredKeys.has(key)) return;
+    if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key) || (key === "koala" && koalaHugMode !== "none")) return;
+    const grp = getGroupByKey(key);
+    if (!grp) return;
+    const world = fromAnchorRel(entryData.anchorRel, aFrame);
+    if (world) {
+      grp.position.fromArray(world.pos);
+      grp.rotation.y = world.rotY;
+      restoredKeys.add(key);
+      newlyRestored++;
+    }
+  };
+
+  applyOne("reader", data.reader);
+  applyOne("koala", data.koala);
+  applyOne("catalog", data.catalog);
+  for (const id of physicalBooks.keys()) applyOne(`book:${id}`, data[`book:${id}`]);
+  if (data.assets) {
+    for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
+  }
+  if (newlyRestored > 0) {
+    setStatus(`✅ Stanza agganciata! (${restoredKeys.size} ogg.)`, "#86efac");
+  }
+}
+
+let pendingFinishSaveAfterAnchor = false;
+
+function handleAnchors(frame) {
   const session = renderer.xr.getSession();
   const refSpace = renderer.xr.getReferenceSpace();
   if (!session || !refSpace) return;
 
-  // Ripristino ancoraggi persistenti alla prima frame utile
-  if (pendingAnchorRestore) {
+  // 1. Ripristino dell'UNICA Persistent Room Anchor al rientro nella stanza
+  if (pendingAnchorRestore && !anchorBusy) {
     pendingAnchorRestore = false;
     const saved = readSavedLayout();
-    if (saved.anchors && typeof session.restorePersistentAnchor === "function") {
-      for (const [k, uuid] of Object.entries(saved.anchors)) {
-        if (uuid) {
-          try {
-            anchors[k] = await session.restorePersistentAnchor(uuid);
-          } catch (_) {}
+    const uuid = saved.roomAnchorUuid;
+    if (uuid && typeof session.restorePersistentAnchor === "function") {
+      anchorBusy = true;
+      session.restorePersistentAnchor(uuid)
+        .then((anchor) => {
+          roomAnchor = anchor;
+          setStatus("✅ Ancora stanza trovata! Riposiziono...", "#86efac");
+        })
+        .catch(() => {
+          roomAnchor = null;
+          setStatus("⚠ Ancora scaduta: riposiziona e premi Salva", "#fde047");
+        })
+        .finally(() => { anchorBusy = false; });
+    } else if (!uuid) {
+      setStatus("Posiziona gli oggetti e premi 💾 Salva Stanza", "#7dd3fc");
+    } else {
+      setStatus("⚠ Persistent Anchors non supportate qui", "#fb923c");
+    }
+  }
+
+  // 2. Se abbiamo già roomAnchor attiva, leggi la posa SINCRONAMENTE sul frame attivo!
+  if (roomAnchor) {
+    let aPose = null;
+    try { aPose = frame.getAnchorPose(roomAnchor, refSpace); } catch (_) {}
+    if (aPose) {
+      lastAnchorFrame = extractAnchorFrame(aPose);
+      if (pendingFinishSaveAfterAnchor || pendingSaveRoomInXR) {
+        pendingFinishSaveAfterAnchor = false;
+        pendingSaveRoomInXR = false;
+        const { count } = writeAllObjectsToLayout(lastAnchorFrame);
+        restoredKeys.clear();
+        restoredKeys.add("reader"); restoredKeys.add("koala"); restoredKeys.add("catalog");
+        for (const id of physicalBooks.keys()) restoredKeys.add(`book:${id}`);
+        for (const id of placedAssets.keys()) restoredKeys.add(`asset:${id}`);
+        const hasUuid = Boolean(readSavedLayout().roomAnchorUuid);
+        if (hasUuid) {
+          flashSaveButton("✅ SALVATO!", "#16a34a", "#86efac", 3200);
+          pulseHaptics(0.85, 160);
+          setStatus(`✅ SALVATO! Ancora Quest 3 OK (${count} ogg)`, "#4ade80");
+        } else {
+          flashSaveButton("⚠ SALV. LOCALE", "#b45309", "#fcd34d", 3200);
+          setStatus(`⚠ Salvato senza UUID persistente (${count})`, "#fde047");
         }
+      } else {
+        // Riallinea automaticamente gli oggetti (inclusi .glb appena scaricati!)
+        applyAllAnchorRelObjects(lastAnchorFrame);
       }
     }
+    return;
   }
 
-  // Creazione nuovi ancoraggi persistenti dopo ogni spostamento o "Salva Stanza"
-  if (pendingAnchorSaves.size > 0 && typeof frame.createAnchor === "function") {
-    const keysToSave = Array.from(pendingAnchorSaves);
-    pendingAnchorSaves.clear();
-    let updatedAnchors = false;
-    const data = readSavedLayout();
-    data.anchors = data.anchors || {};
-    for (const key of keysToSave) {
-      const grp = getGroupByKey(key);
-      if (!grp) continue;
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, grp.rotation.y, 0));
-      const pose = new XRRigidTransform(
-        { x: grp.position.x, y: grp.position.y, z: grp.position.z, w: 1 },
-        { x: q.x, y: q.y, z: q.z, w: q.w }
-      );
-      try {
-        if (anchors[key]) anchors[key].delete();
-        const anchor = await frame.createAnchor(pose, refSpace);
-        anchors[key] = anchor;
+  // 3. Creazione nuova Persistent Room Anchor (chiamata frame.createAnchor SINCRONA sul frame attivo!)
+  if (pendingSaveRoomInXR && !anchorBusy) {
+    pendingSaveRoomInXR = false;
+    if (typeof frame.createAnchor !== "function") {
+      const { count } = writeAllObjectsToLayout(null);
+      flashSaveButton("⚠ NO ANCHOR API", "#b45309", "#fcd34d", 3200);
+      setStatus(`⚠ Browser senza createAnchor (${count} salvati)`, "#fb923c");
+      return;
+    }
+    anchorBusy = true;
+    const rf = getRoomFrame();
+    const aPos = rf ? { x: rf.origin.x, y: rf.origin.y, z: rf.origin.z, w: 1 } : { x: 0, y: 0, z: 0, w: 1 };
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rf ? rf.yaw : 0, 0));
+    const xform = new XRRigidTransform(aPos, { x: q.x, y: q.y, z: q.z, w: q.w });
+
+    // Avvia createAnchor sincronamente dentro il frame attivo!
+    frame.createAnchor(xform, refSpace)
+      .then(async (anchor) => {
+        roomAnchor = anchor;
         if (typeof anchor.requestPersistentHandle === "function") {
           const uuid = await anchor.requestPersistentHandle();
-          data.anchors[key] = uuid;
-          updatedAnchors = true;
+          const d = readSavedLayout();
+          const oldUuid = d.roomAnchorUuid;
+          d.roomAnchorUuid = uuid;
+          persistLayoutData(d);
+          if (oldUuid && oldUuid !== uuid && typeof session.deletePersistentAnchor === "function") {
+            try { await session.deletePersistentAnchor(oldUuid); } catch (_) {}
+          }
         }
-      } catch (_) {}
-    }
-    if (updatedAnchors) persistLayoutData(data);
-  }
-
-  // Applica la posa dell'ancoraggio fisico se attivo e non in trascinamento
-  for (const [k, anchor] of Object.entries(anchors)) {
-    if (!anchor || (grabState && grabState.key === k) || (handGrab && handGrab.key === k) || (k === "koala" && koalaHugMode !== "none")) continue;
-    const grp = getGroupByKey(k);
-    if (!grp) continue;
-    const anchorPose = frame.getAnchorPose(anchor, refSpace);
-    if (anchorPose) {
-      const p = anchorPose.transform.position;
-      const o = anchorPose.transform.orientation;
-      grp.position.set(p.x, p.y, p.z);
-      tempQuat.set(o.x, o.y, o.z, o.w);
-      tempEuler.setFromQuaternion(tempQuat, "YXZ");
-      grp.rotation.y = tempEuler.y;
-    }
+        // Al frame successivo (con XRFrame fresco!) salva tutti gli anchorRel e illumina di VERDE!
+        pendingFinishSaveAfterAnchor = true;
+      })
+      .catch((err) => {
+        const { count } = writeAllObjectsToLayout(null);
+        flashSaveButton("⚠ SALV. LOCALE", "#b45309", "#fcd34d", 3200);
+        setStatus(`⚠ Err ancora: ${String(err?.message || err).slice(0, 22)} (${count})`, "#fb923c");
+      })
+      .finally(() => { anchorBusy = false; });
   }
 }
 
