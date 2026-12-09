@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
-import { createKoala } from "./koala.js?v=5";
+import { createKoala } from "./koala.js?v=12";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -1951,8 +1951,8 @@ function updateKoala(dt) {
     koalaCamDir.y = 0;
     if (koalaCamDir.lengthSq() < 0.001) koalaCamDir.set(0, 0, -1);
     koalaCamDir.normalize();
-    koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.38 : 0.68);
-    koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.28 : koalaUserPos.y - 0.22;
+    koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.29 : 0.62);
+    koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.38 : koalaUserPos.y - 0.26;
     koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 6));
     const dx = koalaUserPos.x - koala.group.position.x;
     const dz = koalaUserPos.z - koala.group.position.z;

@@ -217,19 +217,19 @@ export function createKoala() {
         const fullClip = gltf.animations[0];
         mixer = new THREE.AnimationMixer(root);
 
-        // Clip Idle (5.80s .. 8.55s a 30fps -> 174..256): calma sul tavolo/divano
-        const idleClip = THREE.AnimationUtils.subclip(fullClip, "KoalaIdle", 174, 256, 30);
-        // Clip Upright/EyeTest (0.10s .. 4.60s -> 3..138): posa eretta verticale per reaching & hug
-        const uprightClip = THREE.AnimationUtils.subclip(fullClip, "KoalaUpright", 3, 138, 30);
+        // Clip Idle perfetta e seamless (f=180..260 -> 6.00s..8.67s: inizio e fine identici al millesimo!)
+        const idleClip = THREE.AnimationUtils.subclip(fullClip, "KoalaIdle", 180, 260, 30);
+        // Clip Upright/EyeTest (f=5..135 -> posa verticale stabile per abbraccio)
+        const uprightClip = THREE.AnimationUtils.subclip(fullClip, "KoalaUpright", 5, 135, 30);
 
         idleAction = mixer.clipAction(idleClip);
-        idleAction.setLoop(THREE.LoopPingPong, Infinity);
-        idleAction.timeScale = 0.85;
+        idleAction.setLoop(THREE.LoopRepeat, Infinity);
+        idleAction.timeScale = 0.80;
         idleAction.play();
 
         uprightAction = mixer.clipAction(uprightClip);
         uprightAction.setLoop(THREE.LoopPingPong, Infinity);
-        uprightAction.timeScale = 0.65;
+        uprightAction.timeScale = 0.60;
         uprightAction.play();
         uprightAction.setEffectiveWeight(0);
       }
@@ -456,39 +456,35 @@ export function createKoala() {
         mulLocalAxis(bones.eyeLidDownR, axisY, -closeAmount * 0.24);
       }
 
-      // 7. Auto-centraggio preciso su pelvis + appoggio piedini a y=0 (zero salti tra Idle e Hug!)
+      // 7. Auto-centraggio SENZA feedback loop (calcolato in spazio modelHolder: zero sfarfallio!)
       if (bones.pelvis && bones.lFoot && bones.rFoot) {
-        modelHolder.updateMatrixWorld(true);
+        group.updateMatrixWorld(true);
         bones.pelvis.getWorldPosition(tmpPelvis);
         bones.lFoot.getWorldPosition(tmpFootL);
         bones.rFoot.getWorldPosition(tmpFootR);
-        group.worldToLocal(tmpPelvis);
-        group.worldToLocal(tmpFootL);
-        group.worldToLocal(tmpFootR);
+        modelHolder.worldToLocal(tmpPelvis);
+        modelHolder.worldToLocal(tmpFootL);
+        modelHolder.worldToLocal(tmpFootR);
 
         let lowestY = Math.min(tmpFootL.y, tmpFootR.y);
         if (uprightWeight < 0.4 && bones.lHand && bones.rHand) {
           bones.lHand.getWorldPosition(tmpHandL);
           bones.rHand.getWorldPosition(tmpHandR);
-          group.worldToLocal(tmpHandL);
-          group.worldToLocal(tmpHandR);
+          modelHolder.worldToLocal(tmpHandL);
+          modelHolder.worldToLocal(tmpHandR);
           lowestY = Math.min(lowestY, tmpHandL.y, tmpHandR.y);
         }
 
-        const swayX = hugBlend * Math.sin(elapsed * 1.45) * 0.012;
-        const targetOffX = modelHolder.position.x - tmpPelvis.x + swayX;
-        const targetOffZ = modelHolder.position.z - tmpPelvis.z;
-        // In idle/reaching poggia sul tavolo (lowestY -> 0.025); in hug centra il busto in braccio (y ~ 0.16)
-        const targetOffY =
-          hugBlend > 0.5
-            ? modelHolder.position.y - tmpPelvis.y + 0.15
-            : modelHolder.position.y - lowestY + 0.024;
+        const swayX = hugBlend * Math.sin(elapsed * 1.45) * 0.010;
+        const targetOffX = -tmpPelvis.x + swayX;
+        const targetOffZ = -tmpPelvis.z;
+        const targetOffY = hugBlend > 0.5 ? -tmpPelvis.y + 0.14 : -lowestY + 0.022;
 
-        const lerpK = hasCenteredOnce ? Math.min(1, safeDt * 12) : 1;
+        const lerpK = hasCenteredOnce ? Math.min(1, safeDt * 8) : 1;
         modelHolder.position.x = THREE.MathUtils.lerp(modelHolder.position.x, targetOffX, lerpK);
         modelHolder.position.y = THREE.MathUtils.lerp(modelHolder.position.y, targetOffY, lerpK);
         modelHolder.position.z = THREE.MathUtils.lerp(modelHolder.position.z, targetOffZ, lerpK);
-        hitMesh.position.set(0, hugBlend > 0.5 ? 0.16 : 0.13, 0);
+        hitMesh.position.set(0, hugBlend > 0.5 ? 0.15 : 0.13, 0);
         hasCenteredOnce = true;
       }
     }
