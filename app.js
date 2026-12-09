@@ -4,6 +4,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
+import { createSkylightAndSnow } from "./skylight.js?v=1";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -680,6 +681,7 @@ const restoredKeys = new Set();  // Chiavi già riposizionate rispetto all'ancor
 
 let saveRoomBtnMesh = null;
 let snapBtnMesh = null;
+let skylightBtnMesh = null;
 let snapEnabled = false; // OFF di default: posizionamento 100% libero senza ribaltamenti al rilascio!
 let saveBtnTimer = null;
 let updatePanelStatus = () => {};
@@ -862,6 +864,7 @@ function applyRoomRelativeLayout() {
   applyOne("reader", data.reader);
   applyOne("koala", data.koala);
   applyOne("catalog", data.catalog);
+  applyOne("skylight", data.skylight);
   for (const id of physicalBooks.keys()) applyOne(`book:${id}`, data[`book:${id}`]);
   if (data.assets) {
     for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
@@ -899,10 +902,12 @@ function saveLayout(key) {
     pos: posArr,
     rotY: grp.rotation.y,
     ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
+    ...(key === "skylight" ? { scale: skylight.getScale(), enabled: skylight.isEnabled() } : {}),
     ...(anchorRel ? { anchorRel } : {}),
     ...(bookRel ? { bookRel } : {}),
     ...(roomRel ? { roomRel } : {}),
   };
+  if (key === "skylight") skylight.markManualPose();
   if (key === "koala" && koalaHugMode === "none") {
     koalaHomePos.copy(grp.position);
     koalaHomeRotY = grp.rotation.y;
@@ -932,6 +937,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       pos: posArr,
       rotY,
       ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
+      ...(k === "skylight" ? { scale: skylight.getScale(), enabled: skylight.isEnabled() } : {}),
       ...(anchorRel ? { anchorRel } : {}),
       ...(bookRel ? { bookRel } : {}),
       ...(roomRel ? { roomRel } : {}),
@@ -941,6 +947,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   if (readerGroup.visible && openBookId) saveKey(getCurrentReaderKey());
   saveKey("koala");
   saveKey("catalog");
+  saveKey("skylight");
   for (const id of physicalBooks.keys()) saveKey(`book:${id}`);
   // Ricalcola sempre anchorRel per gli altri fotolibri aperti a partire dal loro bookRel sul libro chiuso!
   if (aFrame) {
@@ -1009,6 +1016,18 @@ function loadLayout() {
     catalogGroup.position.fromArray(data.catalog.pos);
     catalogGroup.rotation.y = data.catalog.rotY || 0;
   }
+  if (data.skylight) {
+    if (Array.isArray(data.skylight.pos)) {
+      skylight.group.position.fromArray(data.skylight.pos);
+      skylight.group.rotation.y = data.skylight.rotY || 0;
+      skylight.markManualPose();
+    }
+    if (typeof data.skylight.scale === "number") skylight.setScale(data.skylight.scale);
+    if (data.skylight.enabled) {
+      skylight.setEnabled(true, roomPlanes);
+      refreshSkylightButtonVisual();
+    }
+  }
   for (const [id, entry] of physicalBooks.entries()) {
     const saved = data[`book:${id}`];
     if (saved && Array.isArray(saved.pos)) {
@@ -1033,6 +1052,9 @@ async function resetLayout() {
   koalaHugMode = "none";
   koala.group.position.set(...DEFAULT_KOALA_POSE.pos);
   koala.group.rotation.set(0, DEFAULT_KOALA_POSE.rotY, 0);
+  skylight.setEnabled(false, roomPlanes);
+  skylight.resetPose();
+  refreshSkylightButtonVisual();
   if (session && typeof session.deletePersistentAnchor === "function") {
     if (data.roomAnchorUuid) {
       try { await session.deletePersistentAnchor(data.roomAnchorUuid); } catch (_) {}
@@ -1085,7 +1107,10 @@ selectionBox.visible = false;
 scene.add(selectionBox);
 
 function updateSelectionBox() {
-  if (selectedAssetId && placedAssets.has(selectedAssetId)) {
+  if (selectedAssetId === "__skylight__") {
+    grp = skylight.group;
+    key = "skylight";
+  } else if (selectedAssetId && placedAssets.has(selectedAssetId)) {
     selectionBox.setFromObject(placedAssets.get(selectedAssetId).group);
     selectionBox.visible = true;
   } else {
@@ -1101,12 +1126,12 @@ scene.add(catalogGroup);
 function buildCatalogPanel() {
   const numRows = Math.ceil(ASSET_CATALOG.length / 2);
   const extraY = Math.max(0, numRows - 5) * 0.064;
-  // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione + barra stato 3D
+  // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione + Lucernario/Neve + barra stato 3D
   const panelBg = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 1.12 + extraY, 0.012),
+    new THREE.BoxGeometry(0.46, 1.20 + extraY, 0.012),
     new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.88 })
   );
-  panelBg.position.set(0, -0.18 - extraY * 0.5, 0);
+  panelBg.position.set(0, -0.22 - extraY * 0.5, 0);
   catalogGroup.add(panelBg);
 
   // Titolo
@@ -1172,9 +1197,19 @@ function buildCatalogPanel() {
   refreshLockButtonVisual("koala");
   catalogGroup.add(koalaLockBtn);
   catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.462 - extraY, 0.010, "grabCatalog", 0.195));
-  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.534 - extraY, 0.010, "saveRoom", 0.195, 0x15803d);
+  // Riga Lucernario Cielo + Neve (+ lucchetto + selezione rapida per ridimensionare/spostare sul soffitto!)
+  skylightBtnMesh = makeActionButton("🌌 Cielo+Neve", -0.128, -0.534 - extraY, 0.010, "toggleSkylight", 0.148);
+  catalogGroup.add(skylightBtnMesh);
+  const skyLockBtn = makeActionButton("🔓", -0.028, -0.534 - extraY, 0.010, "toggleLock", 0.044);
+  skyLockBtn.userData.lockKey = "skylight";
+  lockBtnMeshes.set("skylight", skyLockBtn);
+  refreshLockButtonVisual("skylight");
+  catalogGroup.add(skyLockBtn);
+  catalogGroup.add(makeActionButton("📐 Sposta Cielo", 0.105, -0.534 - extraY, 0.010, "selectSkylight", 0.195));
+
+  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.606 - extraY, 0.010, "saveRoom", 0.195, 0x15803d);
   catalogGroup.add(saveRoomBtnMesh);
-  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.534 - extraY, 0.010, "resetPose", 0.195));
+  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.606 - extraY, 0.010, "resetPose", 0.195));
 
   // Barra di stato 3D leggibile direttamente dentro il Quest 3!
   const stC = document.createElement("canvas");
@@ -1183,7 +1218,7 @@ function buildCatalogPanel() {
   const stTex = new THREE.CanvasTexture(stC);
   stTex.colorSpace = THREE.SRGBColorSpace;
   const stMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.43, 0.056), new THREE.MeshBasicMaterial({ map: stTex }));
-  stMesh.position.set(0, -0.610 - extraY, 0.009);
+  stMesh.position.set(0, -0.682 - extraY, 0.009);
   catalogGroup.add(stMesh);
 
   updatePanelStatus = (msg, color = "#cbd5e1") => {
@@ -1208,6 +1243,7 @@ function getGroupByKey(key) {
   if (key.startsWith("reader:")) return (openBookId && key === `reader:${openBookId}`) ? readerGroup : null;
   if (key === "catalog") return catalogGroup;
   if (key === "koala") return koala.group;
+  if (key === "skylight") return skylight.group;
   if (key.startsWith("book:")) return physicalBooks.get(key.slice(5))?.group || null;
   if (key.startsWith("asset:")) {
     const entry = placedAssets.get(key.slice(6));
@@ -1259,7 +1295,44 @@ function removeAsset(id) {
   statusText.textContent = `Rimosso ${entry.def.label}.`;
 }
 
+function refreshSkylightButtonVisual() {
+  if (!skylightBtnMesh?.userData?.setStyle) return;
+  if (skylight.isEnabled()) {
+    skylightBtnMesh.userData.setStyle("❄️ Neve: ON", "#1e3a8a", "#93c5fd");
+  } else {
+    skylightBtnMesh.userData.setStyle("🌌 Cielo+Neve", "#0f172a", "#38bdf8");
+  }
+}
+
+function toggleSkylight() {
+  const next = !skylight.isEnabled();
+  skylight.setEnabled(next, roomPlanes);
+  refreshSkylightButtonVisual();
+  if (next && !isLocked("skylight")) {
+    selectedAssetId = "__skylight__";
+  } else if (!next && selectedAssetId === "__skylight__") {
+    selectedAssetId = null;
+  }
+  saveLayout("skylight");
+  pulseHaptics(0.55, 90);
+  setStatus(
+    next ? "❄️ Lucernario aperto! Usa Scala +/− o frecce per adattarlo al soffitto" : "🌌 Lucernario chiuso",
+    next ? "#93c5fd" : "#cbd5e1"
+  );
+}
+
 function scaleSelectedAsset(factor) {
+  if (selectedAssetId === "__skylight__") {
+    if (isLocked("skylight")) {
+      setStatus("🔒 Lucernario bloccato! Sblocca prima col lucchetto.", "#fca5a5");
+      return;
+    }
+    skylight.setScale(skylight.getScale() * factor);
+    saveLayout("skylight");
+    const meters = (2.2 * skylight.getScale()).toFixed(1);
+    setStatus(`🌌 Dimensione Lucernario: ${meters}m × ${meters}m`, "#93c5fd");
+    return;
+  }
   if (!selectedAssetId || !placedAssets.has(selectedAssetId)) {
     statusText.textContent = "Tocca o sposta prima un oggetto 3D per ridimensionarlo.";
     return;
@@ -1398,6 +1471,21 @@ function handleAction(hitObj, sourceController = null) {
   const { action, bookIndex, bookId, assetId, lockKey } = hitObj.userData || {};
   if (action === "physicalBook") openBook(bookIndex);
   else if (action === "koala" || action === "toggleKoalaHug") toggleKoalaHug();
+  else if (action === "toggleSkylight") toggleSkylight();
+  else if (action === "selectSkylight") {
+    if (!skylight.isEnabled()) {
+      skylight.setEnabled(true, roomPlanes);
+      refreshSkylightButtonVisual();
+    }
+    selectedAssetId = "__skylight__";
+    setStatus("📐 Lucernario selezionato! Usa ↑↓←→ e Scala +/− per posizionarlo", "#93c5fd");
+  }
+  else if (action === "grabSkylight") {
+    selectedAssetId = "__skylight__";
+    if (isLocked("skylight")) setStatus("🔒 Lucernario bloccato! Tocca 🔒 per sbloccarlo.", "#fca5a5");
+    else if (sourceController) startGrab("skylight", sourceController);
+    else setStatus("📐 Lucernario selezionato! Usa frecce o Scala +/−", "#93c5fd");
+  }
   else if (action === "toggleLock") toggleLock(lockKey);
   else if (action === "nextPage" && readerGroup.visible) triggerFlip(1);
   else if (action === "prevPage" && readerGroup.visible) triggerFlip(-1);
@@ -1489,6 +1577,9 @@ for (let i = 0; i < 2; i++) {
       startGrab("reader", controller);
     } else if (hitAct === "grabAsset") {
       startGrab(`asset:${hits[0].object.userData.assetId}`, controller);
+    } else if (hitAct === "grabSkylight") {
+      selectedAssetId = "__skylight__";
+      startGrab("skylight", controller);
     } else if (hitAct === "koala") {
       startGrab("koala", controller);
     } else if (hitAct === "physicalBook") {
@@ -1695,7 +1786,10 @@ const moveRightVec = new THREE.Vector3();
 function moveSelected(dx, dy, dz, dRotY = 0) {
   let grp = null;
   let key = null;
-  if (selectedAssetId && placedAssets.has(selectedAssetId)) {
+  if (selectedAssetId === "__skylight__") {
+    grp = skylight.group;
+    key = "skylight";
+  } else if (selectedAssetId && placedAssets.has(selectedAssetId)) {
     grp = placedAssets.get(selectedAssetId).group;
     key = `asset:${selectedAssetId}`;
   } else if (readerGroup.visible) {
@@ -1743,13 +1837,17 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
 
   const hitObj = hits[0].object;
   const act = hitObj.userData?.action;
-  if (act === "grabAsset" || act === "physicalBook" || act === "koala" || act === "grabReader" || act === "grabCatalog") {
+  if (act === "grabAsset" || act === "grabSkylight" || act === "physicalBook" || act === "koala" || act === "grabReader" || act === "grabCatalog") {
     e.stopImmediatePropagation();
     e.preventDefault();
     let key;
     if (act === "grabAsset") {
       key = `asset:${hitObj.userData.assetId}`;
       selectedAssetId = hitObj.userData.assetId;
+      updateSelectionBox();
+    } else if (act === "grabSkylight") {
+      key = "skylight";
+      selectedAssetId = "__skylight__";
       updateSelectionBox();
     } else if (act === "physicalBook") {
       key = `book:${hitObj.userData.bookId}`;
@@ -1834,6 +1932,8 @@ const btnKoala = document.getElementById("btn-koala");
 if (btnKoala) btnKoala.onclick = () => toggleKoalaHug();
 const btnSaveRoom = document.getElementById("btn-save-room");
 if (btnSaveRoom) btnSaveRoom.onclick = () => saveEntireRoom();
+const btnSkylight = document.getElementById("btn-skylight");
+if (btnSkylight) btnSkylight.onclick = () => toggleSkylight();
 document.getElementById("btn-spawn-all").onclick = () => spawnAllAssets();
 document.getElementById("btn-scale-down").onclick = () => scaleSelectedAsset(0.85);
 document.getElementById("btn-scale-up").onclick = () => scaleSelectedAsset(1.18);
@@ -1881,6 +1981,8 @@ function updateRoomPlanes(frame) {
       area,
       pos: new THREE.Vector3(p.x, p.y, p.z),
       normal,
+      quatInv: q.clone().invert(),
+      polygon: plane.polygon ? Array.from(plane.polygon, (pt) => ({ x: pt.x, z: pt.z })) : null,
       yaw,
     });
   }
@@ -1991,6 +2093,9 @@ koala.group.position.set(...DEFAULT_KOALA_POSE.pos);
 koala.group.rotation.y = DEFAULT_KOALA_POSE.rotY;
 scene.add(koala.group);
 interactables.push(koala.hitMesh);
+
+const skylight = createSkylightAndSnow(scene);
+interactables.push(skylight.hitMesh);
 
 let koalaHugMode = "none"; // "none" | "hugging" | "returning"
 const koalaHomePos = new THREE.Vector3(...DEFAULT_KOALA_POSE.pos);
@@ -2211,6 +2316,7 @@ function applyAllAnchorRelObjects(aFrame, onlyUnrestored = false) {
   if (readerGroup.visible && openBookId) applyOne(getCurrentReaderKey(), data[getCurrentReaderKey()]);
   applyOne("koala", data.koala);
   applyOne("catalog", data.catalog);
+  applyOne("skylight", data.skylight);
   for (const id of physicalBooks.keys()) applyOne(`book:${id}`, data[`book:${id}`]);
   if (data.assets) {
     for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
@@ -2270,7 +2376,7 @@ function handleAnchors(frame) {
         appliedAnchorFrame = { pos: curFrame.pos.clone(), yaw: curFrame.yaw, quat: curFrame.quat.clone() };
         const { count } = writeAllObjectsToLayout(lastAnchorFrame);
         restoredKeys.clear();
-        restoredKeys.add("reader"); restoredKeys.add("koala"); restoredKeys.add("catalog");
+        restoredKeys.add("reader"); restoredKeys.add("koala"); restoredKeys.add("catalog"); restoredKeys.add("skylight");
         for (const id of physicalBooks.keys()) restoredKeys.add(`book:${id}`);
         for (const id of placedAssets.keys()) restoredKeys.add(`asset:${id}`);
         const hasUuid = Boolean(readSavedLayout().roomAnchorUuid);
@@ -2405,6 +2511,7 @@ renderer.setAnimationLoop((time, frame) => {
   }
 
   updateKoala(dt);
+  skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
 
   renderer.render(scene, camera);
 });
