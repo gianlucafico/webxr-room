@@ -149,9 +149,6 @@ function makeProceduralPageTexture(pageData, pageNum, isCover = false, bookTitle
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = typeof MAX_ANISO !== "undefined" ? MAX_ANISO : 16;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 
@@ -263,25 +260,6 @@ renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 container.appendChild(renderer.domElement);
-
-const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
-function enhanceModelSharpness(root) {
-  root.traverse((child) => {
-    if (!child.isMesh || !child.material) return;
-    const mats = Array.isArray(child.material) ? child.material : [child.material];
-    for (const m of mats) {
-      for (const k of ["map", "emissiveMap", "normalMap", "roughnessMap", "metalnessMap"]) {
-        const tex = m[k];
-        if (tex && tex.isTexture) {
-          tex.anisotropy = MAX_ANISO;
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.magFilter = THREE.LinearFilter;
-          tex.needsUpdate = true;
-        }
-      }
-    }
-  });
-}
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.15, -0.75);
@@ -480,9 +458,6 @@ function makeActionButton(label, x, y, z, action, width = 0.14, color = 0x1e293b
   const ctx = c.getContext("2d");
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = MAX_ANISO;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
 
   const defaultBg = action === "saveRoom" ? "#14532d" : "#0f172a";
   const defaultBorder = action === "saveRoom" ? "#4ade80" : action.startsWith("grab") ? "#f59e0b" : "#38bdf8";
@@ -1140,8 +1115,6 @@ function buildCatalogPanel() {
   tctx.fillText(`I Tuoi Oggetti 3D (${ASSET_CATALOG.length})`, 256, 36);
   const titleTex = new THREE.CanvasTexture(titleC);
   titleTex.colorSpace = THREE.SRGBColorSpace;
-  titleTex.anisotropy = MAX_ANISO;
-  titleTex.minFilter = THREE.LinearMipmapLinearFilter;
   const titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.058), new THREE.MeshBasicMaterial({ map: titleTex }));
   titleMesh.position.set(0, 0.32, 0.008);
   catalogGroup.add(titleMesh);
@@ -1206,8 +1179,6 @@ function buildCatalogPanel() {
   const stCtx = stC.getContext("2d");
   const stTex = new THREE.CanvasTexture(stC);
   stTex.colorSpace = THREE.SRGBColorSpace;
-  stTex.anisotropy = MAX_ANISO;
-  stTex.minFilter = THREE.LinearMipmapLinearFilter;
   const stMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.43, 0.056), new THREE.MeshBasicMaterial({ map: stTex }));
   stMesh.position.set(0, -0.610 - extraY, 0.009);
   catalogGroup.add(stMesh);
@@ -1313,7 +1284,6 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       assetDef.file,
       (gltf) => {
         const root = gltf.scene;
-        enhanceModelSharpness(root);
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
