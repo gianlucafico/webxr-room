@@ -149,7 +149,9 @@ function makeProceduralPageTexture(pageData, pageNum, isCover = false, bookTitle
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = typeof MAX_ANISO !== "undefined" ? MAX_ANISO : 16;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 
@@ -262,7 +264,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 container.appendChild(renderer.domElement);
 
-const MAX_ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
 function enhanceModelSharpness(root) {
   root.traverse((child) => {
     if (!child.isMesh || !child.material) return;
@@ -478,6 +480,9 @@ function makeActionButton(label, x, y, z, action, width = 0.14, color = 0x1e293b
   const ctx = c.getContext("2d");
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = MAX_ANISO;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
 
   const defaultBg = action === "saveRoom" ? "#14532d" : "#0f172a";
   const defaultBorder = action === "saveRoom" ? "#4ade80" : action.startsWith("grab") ? "#f59e0b" : "#38bdf8";
@@ -1116,12 +1121,14 @@ catalogGroup.rotation.y = 0.42;
 scene.add(catalogGroup);
 
 function buildCatalogPanel() {
+  const numRows = Math.ceil(ASSET_CATALOG.length / 2);
+  const extraY = Math.max(0, numRows - 5) * 0.064;
   // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione + barra stato 3D
   const panelBg = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 1.12, 0.012),
+    new THREE.BoxGeometry(0.46, 1.12 + extraY, 0.012),
     new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.88 })
   );
-  panelBg.position.set(0, -0.18, 0);
+  panelBg.position.set(0, -0.18 - extraY * 0.5, 0);
   catalogGroup.add(panelBg);
 
   // Titolo
@@ -1130,14 +1137,16 @@ function buildCatalogPanel() {
   const tctx = titleC.getContext("2d");
   tctx.fillStyle = "#0f172a"; tctx.fillRect(0, 0, 512, 72);
   tctx.fillStyle = "#7dd3fc"; tctx.font = "bold 32px sans-serif"; tctx.textAlign = "center"; tctx.textBaseline = "middle";
-  tctx.fillText("I Tuoi Oggetti 3D (10)", 256, 36);
+  tctx.fillText(`I Tuoi Oggetti 3D (${ASSET_CATALOG.length})`, 256, 36);
   const titleTex = new THREE.CanvasTexture(titleC);
   titleTex.colorSpace = THREE.SRGBColorSpace;
+  titleTex.anisotropy = MAX_ANISO;
+  titleTex.minFilter = THREE.LinearMipmapLinearFilter;
   const titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.058), new THREE.MeshBasicMaterial({ map: titleTex }));
   titleMesh.position.set(0, 0.32, 0.008);
   catalogGroup.add(titleMesh);
 
-  // 9 bottoni in griglia 2x5 con lucchetto 🔒/🔓 subito accanto al nome di ogni oggetto!
+  // Bottoni oggetti in griglia 2 colonne con lucchetto 🔒/🔓 accanto al nome di ogni oggetto!
   ASSET_CATALOG.forEach((asset, idx) => {
     const col = idx % 2;
     const row = Math.floor(idx / 2);
@@ -1156,40 +1165,40 @@ function buildCatalogPanel() {
     catalogGroup.add(lockBtn);
   });
 
-  // Riga gestione oggetti
-  catalogGroup.add(makeActionButton("✦ Carica Tutti", -0.105, -0.105, 0.010, "spawnAllAssets", 0.195));
-  catalogGroup.add(makeActionButton("🗑 Rimuovi", 0.105, -0.105, 0.010, "removeSelected", 0.195));
-  catalogGroup.add(makeActionButton("Scala −", -0.105, -0.172, 0.010, "scaleDown", 0.195));
-  catalogGroup.add(makeActionButton("Scala +", 0.105, -0.172, 0.010, "scaleUp", 0.195));
+  // Riga gestione oggetti (si adatta automaticamente al numero di oggetti!)
+  catalogGroup.add(makeActionButton("✦ Carica Tutti", -0.105, -0.105 - extraY, 0.010, "spawnAllAssets", 0.195));
+  catalogGroup.add(makeActionButton("🗑 Rimuovi", 0.105, -0.105 - extraY, 0.010, "removeSelected", 0.195));
+  catalogGroup.add(makeActionButton("Scala −", -0.105, -0.172 - extraY, 0.010, "scaleDown", 0.195));
+  catalogGroup.add(makeActionButton("Scala +", 0.105, -0.172 - extraY, 0.010, "scaleUp", 0.195));
 
   // Controlli spostamento 3D in Passthrough (Sinistra, Avanti, Indietro, Destra)
-  catalogGroup.add(makeActionButton("← Sin", -0.156, -0.252, 0.010, "moveLeft", 0.096));
-  catalogGroup.add(makeActionButton("Avanti", -0.052, -0.252, 0.010, "moveFwd", 0.096));
-  catalogGroup.add(makeActionButton("Indietro", 0.052, -0.252, 0.010, "moveBack", 0.096));
-  catalogGroup.add(makeActionButton("Des →", 0.156, -0.252, 0.010, "moveRight", 0.096));
+  catalogGroup.add(makeActionButton("← Sin", -0.156, -0.252 - extraY, 0.010, "moveLeft", 0.096));
+  catalogGroup.add(makeActionButton("Avanti", -0.052, -0.252 - extraY, 0.010, "moveFwd", 0.096));
+  catalogGroup.add(makeActionButton("Indietro", 0.052, -0.252 - extraY, 0.010, "moveBack", 0.096));
+  catalogGroup.add(makeActionButton("Des →", 0.156, -0.252 - extraY, 0.010, "moveRight", 0.096));
 
   // Controlli altezza e rotazione (Su, Giù, Ruota Sx, Ruota Dx)
-  catalogGroup.add(makeActionButton("↑ Su", -0.156, -0.320, 0.010, "moveUp", 0.096));
-  catalogGroup.add(makeActionButton("↓ Giù", -0.052, -0.320, 0.010, "moveDown", 0.096));
-  catalogGroup.add(makeActionButton("⟲ Ruota", 0.052, -0.320, 0.010, "rotLeft", 0.096));
-  catalogGroup.add(makeActionButton("⟳ Ruota", 0.156, -0.320, 0.010, "rotRight", 0.096));
+  catalogGroup.add(makeActionButton("↑ Su", -0.156, -0.320 - extraY, 0.010, "moveUp", 0.096));
+  catalogGroup.add(makeActionButton("↓ Giù", -0.052, -0.320 - extraY, 0.010, "moveDown", 0.096));
+  catalogGroup.add(makeActionButton("⟲ Ruota", 0.052, -0.320 - extraY, 0.010, "rotLeft", 0.096));
+  catalogGroup.add(makeActionButton("⟳ Ruota", 0.156, -0.320 - extraY, 0.010, "rotRight", 0.096));
 
   // Riga Snap magnetico OFF/ON + Gira 180° rapido
-  snapBtnMesh = makeActionButton("🧲 Snap: OFF", -0.105, -0.390, 0.010, "toggleSnap", 0.195);
+  snapBtnMesh = makeActionButton("🧲 Snap: OFF", -0.105, -0.390 - extraY, 0.010, "toggleSnap", 0.195);
   catalogGroup.add(snapBtnMesh);
-  catalogGroup.add(makeActionButton("🔄 Gira 180°", 0.105, -0.390, 0.010, "flip180", 0.195));
+  catalogGroup.add(makeActionButton("🔄 Gira 180°", 0.105, -0.390 - extraY, 0.010, "flip180", 0.195));
 
   // Azioni rapide Koala (+ lucchetto Koala) + Menu + Salva Stanza (VERDE) + Reset
-  catalogGroup.add(makeActionButton("🐨 Abbraccio", -0.128, -0.462, 0.010, "toggleKoalaHug", 0.148));
-  const koalaLockBtn = makeActionButton("🔓", -0.028, -0.462, 0.010, "toggleLock", 0.044);
+  catalogGroup.add(makeActionButton("🐨 Abbraccio", -0.128, -0.462 - extraY, 0.010, "toggleKoalaHug", 0.148));
+  const koalaLockBtn = makeActionButton("🔓", -0.028, -0.462 - extraY, 0.010, "toggleLock", 0.044);
   koalaLockBtn.userData.lockKey = "koala";
   lockBtnMeshes.set("koala", koalaLockBtn);
   refreshLockButtonVisual("koala");
   catalogGroup.add(koalaLockBtn);
-  catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.462, 0.010, "grabCatalog", 0.195));
-  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.534, 0.010, "saveRoom", 0.195, 0x15803d);
+  catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.462 - extraY, 0.010, "grabCatalog", 0.195));
+  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.534 - extraY, 0.010, "saveRoom", 0.195, 0x15803d);
   catalogGroup.add(saveRoomBtnMesh);
-  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.534, 0.010, "resetPose", 0.195));
+  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.534 - extraY, 0.010, "resetPose", 0.195));
 
   // Barra di stato 3D leggibile direttamente dentro il Quest 3!
   const stC = document.createElement("canvas");
@@ -1197,8 +1206,10 @@ function buildCatalogPanel() {
   const stCtx = stC.getContext("2d");
   const stTex = new THREE.CanvasTexture(stC);
   stTex.colorSpace = THREE.SRGBColorSpace;
+  stTex.anisotropy = MAX_ANISO;
+  stTex.minFilter = THREE.LinearMipmapLinearFilter;
   const stMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.43, 0.056), new THREE.MeshBasicMaterial({ map: stTex }));
-  stMesh.position.set(0, -0.610, 0.009);
+  stMesh.position.set(0, -0.610 - extraY, 0.009);
   catalogGroup.add(stMesh);
 
   updatePanelStatus = (msg, color = "#cbd5e1") => {
@@ -1969,14 +1980,14 @@ async function initXR() {
     const session = await navigator.xr.requestSession("immersive-ar", {
       optionalFeatures: ["local-floor", "hand-tracking", "anchors", "plane-detection", "mesh-detection", "layers"],
     });
-    // Super-sampling WebXR 1.35x + MSAA per bordi ultra-nitidi e meno righettature su Quest 3!
+    // Super-sampling WebXR 1.5x + MSAA per massima nitidezza anti-aliasing su Quest 3!
     if (typeof renderer.xr.setFramebufferScaleFactor === "function") {
-      try { renderer.xr.setFramebufferScaleFactor(1.35); } catch (_) {}
+      try { renderer.xr.setFramebufferScaleFactor(1.5); } catch (_) {}
     }
     renderer.xr.setSession(session);
-    // Foveation leggera (0.2) per nitidezza su tutta la lente + niente shadowMap superflua in AR
+    // Disattiva del tutto il Foveated Rendering (0 = nitidezza piena uniforme su tutta la lente!)
     if (typeof renderer.xr.setFoveation === "function") {
-      try { renderer.xr.setFoveation(0.2); } catch (_) {}
+      try { renderer.xr.setFoveation(0); } catch (_) {}
     }
     renderer.shadowMap.enabled = false;
     dirLight.castShadow = false;
