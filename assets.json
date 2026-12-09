@@ -3,11 +3,11 @@
   { "id": "quadro_albero",   "label": "Quadro Albero 5P",  "file": "./assets/quadro_albero_5pannelli.glb",   "size": 0.78 },
   { "id": "quadro_marilyn",  "label": "Marilyn 4P",        "file": "./assets/quadro_marilyn_4pannelli.glb",  "size": 0.78 },
   { "id": "cornice_oro",     "label": "Cornice Oro",       "file": "./assets/cornice_oro_foto.glb",          "size": 0.36 },
-  { "id": "orologio",        "label": "Orologio Riccioli", "file": "./assets/orologio_riccioli_perfetto.glb", "size": 0.48 },
-  { "id": "ventaglio",       "label": "Ventaglio Sevilla", "file": "./assets/ventaglio_sevilla_perfetto.glb", "size": 0.46 },
-  { "id": "cagnolini",       "label": "Cagnolini Tulle",   "file": "./assets/02_cagnolini_pixal3d_00001.glb", "size": 0.28 },
-  { "id": "koala",           "label": "Trio Koala",        "file": "./assets/04_koala_pixal3d_00001.glb",     "size": 0.34 },
-  { "id": "cubi_fiori",      "label": "Cubi Fiori",        "file": "./assets/05_cubi_fiori_00001.glb",        "size": 0.46 },
-  { "id": "diorama_ny",      "label": "🗽 Diorama NY",     "file": "./assets/diorama_new_york.glb?v=3",       "size": 0.36 },
-  { "id": "diorama_summit",  "label": "🌆 Diorama Summit", "file": "./assets/diorama_summit_ny.glb?v=4",      "size": 0.36 }
+  { "id": "orologio",        "label": "Orologio Riccioli", "file": "./assets/orologio_riccioli_perfetto.glb?v=2", "size": 0.48 },
+  { "id": "ventaglio",       "label": "Ventaglio Sevilla", "file": "./assets/ventaglio_sevilla_perfetto.glb",     "size": 0.46 },
+  { "id": "cagnolini",       "label": "Cagnolini Tulle",   "file": "./assets/02_cagnolini_pixal3d_00001.glb?v=2", "size": 0.28 },
+  { "id": "koala",           "label": "Trio Koala",        "file": "./assets/04_koala_pixal3d_00001.glb?v=2",     "size": 0.34 },
+  { "id": "cubi_fiori",      "label": "Cubi Fiori",        "file": "./assets/05_cubi_fiori_00001.glb?v=2",        "size": 0.46 },
+  { "id": "diorama_ny",      "label": "🗽 Diorama NY",     "file": "./assets/diorama_new_york.glb?v=4",           "size": 0.36 },
+  { "id": "diorama_summit",  "label": "🌆 Diorama Summit", "file": "./assets/diorama_summit_ny.glb?v=5",          "size": 0.36 }
 ]
