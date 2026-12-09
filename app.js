@@ -2061,7 +2061,7 @@ document.getElementById("btn-reset-pos").onclick = () => resetLayout();
 // 7. Pulsante WebXR Passthrough AR (Quest 3 + Space Setup + Persistent Anchors)
 // ============================================================================
 const roomPlanes = []; // { orientation, pos: Vector3, normal: Vector3, yaw: number }
-const WALL_OBJECT_IDS = new Set(["quadro_rosso", "quadro_albero", "quadro_marilyn", "orologio", "ventaglio", "cubi_fiori"]);
+const WALL_OBJECT_IDS = new Set(["quadro_rosso", "quadro_albero", "quadro_marilyn", "orologio", "ventaglio", "cubi_fiori", "decal_lei", "decal_lui"]);
 
 function updateRoomPlanes(frame) {
   const refSpace = renderer.xr.getReferenceSpace();

@@ -11,5 +11,7 @@
   { "id": "diorama_ny",      "label": "🗽 Diorama NY",     "file": "./assets/diorama_new_york.glb?v=6",           "size": 0.36 },
   { "id": "diorama_summit",  "label": "🌆 Diorama Summit", "file": "./assets/diorama_summit_ny.glb?v=7",          "size": 0.36 },
   { "id": "diorama_sevilla", "label": "🇪🇸 Diorama Sevilla","file": "./assets/diorama_sevilla.glb?v=1",            "size": 0.44 },
-  { "id": "statuetta_trio",  "label": "🛡️ Statuetta Trio", "file": "./assets/statuetta_trio.glb?v=2",             "size": 0.30 }
+  { "id": "statuetta_trio",  "label": "🛡️ Statuetta Trio", "file": "./assets/statuetta_trio.glb?v=2",             "size": 0.30 },
+  { "id": "decal_lei",       "label": "🏷️ Decal Lei",      "file": "./assets/decal_lei.glb?v=1",                  "size": 0.68 },
+  { "id": "decal_lui",       "label": "🏷️ Decal Lui",      "file": "./assets/decal_lui.glb?v=1",                  "size": 0.72 }
 ]
