@@ -1404,11 +1404,28 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
         interactables.push(hitMesh);
 
         scene.add(wrapper);
-        placedAssets.set(assetDef.id, { def: assetDef, group: wrapper, baseScale, scaleFactor });
+        const entryObj = {
+          def: assetDef,
+          group: wrapper,
+          baseScale,
+          scaleFactor,
+          primaryRoot: root,
+          altRoot: null,
+          showingAlt: false,
+          swapAnim: null,
+          altLoading: false,
+        };
+        placedAssets.set(assetDef.id, entryObj);
+
+        // Precarica silenziosamente la variante magica (es. pannello 3 foto in legno per Quadro Albero!)
+        if (assetDef.altFile) {
+          preloadAssetVariant(entryObj);
+        }
+
         selectedAssetId = assetDef.id;
         if (!savedPose) saveAssetPose(assetDef.id);
         statusText.textContent = `${assetDef.label} pronto! Afferralo per posizionarlo nella stanza.`;
-        resolve(placedAssets.get(assetDef.id));
+        resolve(entryObj);
       },
       undefined,
       (err) => {
@@ -1418,6 +1435,93 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       }
     );
   });
+}
+
+function preloadAssetVariant(entry) {
+  if (!entry || !entry.def?.altFile || entry.altRoot || entry.altLoading) return Promise.resolve(entry?.altRoot || null);
+  entry.altLoading = true;
+  return new Promise((resolve) => {
+    gltfLoader.load(
+      entry.def.altFile,
+      (gltf) => {
+        const altRoot = gltf.scene;
+        const altBox = new THREE.Box3().setFromObject(altRoot);
+        const altCenter = altBox.getCenter(new THREE.Vector3());
+        // Centra X e Y lasciando Z=0 a filo muro così la cornice in legno sporge pulita verso la stanza!
+        altRoot.position.set(-altCenter.x, -altCenter.y, 0);
+        altRoot.visible = false;
+        entry.group.add(altRoot);
+        entry.altRoot = altRoot;
+        entry.altLoading = false;
+        resolve(altRoot);
+      },
+      undefined,
+      (err) => {
+        console.error("Alt GLB load error", entry.def.altFile, err);
+        entry.altLoading = false;
+        resolve(null);
+      }
+    );
+  });
+}
+
+async function toggleAssetVariant(assetId) {
+  const entry = placedAssets.get(assetId);
+  if (!entry || !entry.def?.altFile) return false;
+  if (entry.swapAnim) return true;
+  if (!entry.altRoot) {
+    setStatus(`✨ Carico foto magiche di ${entry.def.label}...`, "#fde047");
+    const loaded = await preloadAssetVariant(entry);
+    if (!loaded) {
+      setStatus("⚠ Errore caricamento foto quadro", "#fb923c");
+      return false;
+    }
+  }
+  const targetAlt = !entry.showingAlt;
+  entry.swapAnim = { progress: 0, swapped: false, targetAlt };
+  pulseHaptics(0.55, 85);
+  setStatus(
+    targetAlt ? `✨ ${entry.def.label} → Trittico 3 Foto in Legno!` : `🖼️ ${entry.def.label} → Quadro Originale`,
+    targetAlt ? "#fde047" : "#7dd3fc"
+  );
+  return true;
+}
+
+function updateAssetSwaps(dt) {
+  const safeDt = Math.min(dt, 0.05);
+  for (const entry of placedAssets.values()) {
+    const anim = entry.swapAnim;
+    if (!anim) continue;
+    anim.progress = Math.min(1, anim.progress + safeDt * 1.9);
+    const p = anim.progress;
+    // Transizione elegante a rotazione/chiusura orizzontale morbida (~0.52s)
+    if (p < 0.5) {
+      const s = 1 - Math.sin((p / 0.5) * Math.PI * 0.5);
+      const cur = entry.showingAlt ? entry.altRoot : entry.primaryRoot;
+      if (cur) cur.scale.x = Math.max(0.02, s);
+    } else {
+      if (!anim.swapped) {
+        anim.swapped = true;
+        entry.showingAlt = anim.targetAlt;
+        if (entry.primaryRoot) {
+          entry.primaryRoot.visible = !entry.showingAlt;
+          entry.primaryRoot.scale.x = 1;
+        }
+        if (entry.altRoot) {
+          entry.altRoot.visible = entry.showingAlt;
+          entry.altRoot.scale.x = 0.02;
+        }
+      }
+      const s = Math.sin(((p - 0.5) / 0.5) * Math.PI * 0.5);
+      const next = entry.showingAlt ? entry.altRoot : entry.primaryRoot;
+      if (next) next.scale.x = Math.max(0.02, s);
+    }
+    if (p >= 1) {
+      if (entry.primaryRoot) entry.primaryRoot.scale.x = 1;
+      if (entry.altRoot) entry.altRoot.scale.x = 1;
+      entry.swapAnim = null;
+    }
+  }
 }
 
 async function spawnAllAssets() {
@@ -1498,12 +1602,16 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "grabCatalog" && sourceController) startGrab("catalog", sourceController);
   else if (action === "grabAsset") {
     selectedAssetId = assetId;
-    if (isLocked(`asset:${assetId}`)) {
-      setStatus(`🔒 "${placedAssets.get(assetId)?.def.label || assetId}" è bloccato!`, "#fca5a5");
+    const entry = placedAssets.get(assetId);
+    // Se il quadro ha una variante magica (es. Quadro Albero -> 3 Foto in Legno), il click/trigger lo trasforma anche se bloccato!
+    if (entry?.def?.altFile) {
+      toggleAssetVariant(assetId);
+    } else if (isLocked(`asset:${assetId}`)) {
+      setStatus(`🔒 "${entry?.def.label || assetId}" è bloccato!`, "#fca5a5");
     } else if (sourceController) {
       startGrab(`asset:${assetId}`, sourceController);
     } else {
-      statusText.textContent = `Selezionato "${placedAssets.get(assetId)?.def.label || assetId}". Usa Scala -/+ o Grip per spostarlo.`;
+      statusText.textContent = `Selezionato "${entry?.def.label || assetId}". Usa Scala -/+ o Grip per spostarlo.`;
     }
   }
   else if (action === "toggleAsset") {
@@ -1763,7 +1871,8 @@ function updateHandGestures(dt) {
     const box = new THREE.Box3();
     for (const target of activeTargets) {
       const act = target.userData?.action;
-      if (act === "grabAsset") continue; // gli oggetti si spostano con pizzico, non con tap accidentale
+      // Permette il tap col dito sui quadri magici (altFile) per trasformarli, ignorando gli altri oggetti (si spostano col pizzico)
+      if (act === "grabAsset" && !placedAssets.get(target.userData.assetId)?.def?.altFile) continue;
       box.setFromObject(target).expandByScalar(0.022);
       if (box.containsPoint(pos)) {
         handleAction(target);
@@ -1859,8 +1968,9 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
     } else {
       key = act.replace("grab", "").toLowerCase();
     }
+    const isMagicAsset = act === "grabAsset" && Boolean(placedAssets.get(hitObj.userData.assetId)?.def?.altFile);
     if (isLocked(key)) {
-      if (act === "koala") handleAction(hitObj);
+      if (act === "koala" || isMagicAsset) handleAction(hitObj);
       else setStatus("🔒 Oggetto bloccato! Sblocca prima col lucchetto.", "#fca5a5");
       return;
     }
@@ -1869,7 +1979,7 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
       const camDir = new THREE.Vector3();
       camera.getWorldDirection(camDir);
       dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hits[0].point);
-      const isTapOrDrag = act === "physicalBook" || act === "koala";
+      const isTapOrDrag = act === "physicalBook" || act === "koala" || isMagicAsset;
       drag2D = {
         key,
         group: grp,
@@ -2511,6 +2621,7 @@ renderer.setAnimationLoop((time, frame) => {
   }
 
   updateKoala(dt);
+  updateAssetSwaps(dt);
   skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
 
   renderer.render(scene, camera);

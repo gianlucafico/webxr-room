@@ -1,6 +1,6 @@
 [
   { "id": "quadro_rosso",    "label": "Quadro Rosso",      "file": "./assets/quadro_rosso_perfetto.glb",     "size": 0.55 },
-  { "id": "quadro_albero",   "label": "Quadro Albero 5P",  "file": "./assets/quadro_albero_5pannelli.glb",   "size": 0.78 },
+  { "id": "quadro_albero",   "label": "Quadro Albero 5P",  "file": "./assets/quadro_albero_5pannelli.glb",     "altFile": "./assets/quadro_albero_foto3.glb?v=1", "size": 0.78 },
   { "id": "quadro_marilyn",  "label": "Marilyn 4P",        "file": "./assets/quadro_marilyn_4pannelli.glb",  "size": 0.78 },
   { "id": "cornice_oro",     "label": "Cornice Oro",       "file": "./assets/cornice_oro_foto.glb",          "size": 0.36 },
   { "id": "orologio",        "label": "Orologio Riccioli", "file": "./assets/orologio_riccioli_perfetto.glb?v=3", "size": 0.48 },
