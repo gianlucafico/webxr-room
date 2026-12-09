@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
-import { createKoala } from "./koala.js?v=12";
+import { createKoala } from "./koala.js?v=13";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
