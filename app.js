@@ -251,7 +251,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 30);
 camera.position.set(0, 1.38, 0.35);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setClearColor(0x000000, 0); // Trasparente per Passthrough Quest 3!
@@ -265,13 +265,16 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.15, -0.75);
 controls.update();
 
-// Luci morbide da lettura naturale + rim light per esaltare la pelliccia PBR
-const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.15);
+// Luci morbide uniformi da galleria 360° (evita guance/ombre scure sui diorami da qualsiasi angolazione!)
+const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.25);
 scene.add(hemi);
-const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+const dirLight = new THREE.DirectionalLight(0xfffbeb, 0.95);
 dirLight.position.set(0.8, 2.4, 1.2);
 dirLight.castShadow = true;
 scene.add(dirLight);
+const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.60);
+fillLight.position.set(-1.2, 1.8, -1.0);
+scene.add(fillLight);
 const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.65);
 rimLight.position.set(-1.2, 1.8, -1.4);
 scene.add(rimLight);
@@ -1950,12 +1953,8 @@ async function initXR() {
     const session = await navigator.xr.requestSession("immersive-ar", {
       optionalFeatures: ["local-floor", "hand-tracking", "anchors", "plane-detection", "mesh-detection", "layers"],
     });
-    // Super-sampling WebXR 1.5x + MSAA per massima nitidezza anti-aliasing su Quest 3!
-    if (typeof renderer.xr.setFramebufferScaleFactor === "function") {
-      try { renderer.xr.setFramebufferScaleFactor(1.5); } catch (_) {}
-    }
     renderer.xr.setSession(session);
-    // Disattiva del tutto il Foveated Rendering (0 = nitidezza piena uniforme su tutta la lente!)
+    // Disattiva il Foveated Rendering (0 = nitidezza piena uniforme) senza alterare lo scale factor WebXR
     if (typeof renderer.xr.setFoveation === "function") {
       try { renderer.xr.setFoveation(0); } catch (_) {}
     }
