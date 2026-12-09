@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
-import { createKoala } from "./koala.js?v=13";
+import { createKoala } from "./koala.js?v=14";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -1953,11 +1953,11 @@ function updateKoala(dt) {
     koalaCamDir.normalize();
     koalaTargetPos.copy(koalaUserPos).addScaledVector(koalaCamDir, renderer.xr.isPresenting ? 0.29 : 0.62);
     koalaTargetPos.y = renderer.xr.isPresenting ? koalaUserPos.y - 0.38 : koalaUserPos.y - 0.26;
-    koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 6));
+    koala.group.position.lerp(koalaTargetPos, Math.min(1, dt * 4.5));
     const dx = koalaUserPos.x - koala.group.position.x;
     const dz = koalaUserPos.z - koala.group.position.z;
-    if (Math.hypot(dx, dz) > 0.12) {
-      koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 7));
+    if (Math.hypot(dx, dz) > 0.14) {
+      koala.group.rotation.y = lerpAngle(koala.group.rotation.y, Math.atan2(dx, dz), Math.min(1, dt * 5.0));
     }
   } else if (koalaHugMode === "returning" && !isGrabbed) {
     // Se abbiamo una roomAnchor attiva, calcola la posizione di casa aggiornata rispetto all'ancora!
@@ -1969,9 +1969,10 @@ function updateKoala(dt) {
         koalaHomeRotY = world.rotY;
       }
     }
-    koala.group.position.lerp(koalaHomePos, Math.min(1, dt * 7));
-    koala.group.rotation.y = lerpAngle(koala.group.rotation.y, koalaHomeRotY, Math.min(1, dt * 7));
-    if (koala.group.position.distanceTo(koalaHomePos) < 0.015) {
+    koala.group.position.lerp(koalaHomePos, Math.min(1, dt * 5.5));
+    koala.group.rotation.y = lerpAngle(koala.group.rotation.y, koalaHomeRotY, Math.min(1, dt * 5.5));
+    const angDiff = Math.abs(Math.atan2(Math.sin(koalaHomeRotY - koala.group.rotation.y), Math.cos(koalaHomeRotY - koala.group.rotation.y)));
+    if (koala.group.position.distanceTo(koalaHomePos) < 0.008 && angDiff < 0.025) {
       koala.group.position.copy(koalaHomePos);
       koala.group.rotation.y = koalaHomeRotY;
       koalaHugMode = "none";

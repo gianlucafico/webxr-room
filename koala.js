@@ -251,9 +251,10 @@ export function createKoala() {
     }
   );
 
-  // Stato animazione
+  // Stato animazione (ease-in-out lineare -> smoothstep per transizioni vellutate senza scatti!)
   let elapsed = 0;
-  let hugBlend = 0;
+  let hugProgress = 0; // 0..1 lineare
+  let hugBlend = 0;    // smoothstep(hugProgress)
   let blinkTimer = 2.4;
   let doubleBlinkQueued = false;
   let blinkVal = 0;
@@ -276,27 +277,35 @@ export function createKoala() {
     const safeDt = Math.min(dt, 0.05);
     elapsed += safeDt;
 
-    const targetHug = state === "hugged" ? 1 : 0;
-    hugBlend = THREE.MathUtils.lerp(hugBlend, targetHug, Math.min(1, safeDt * 5.0));
+    // Transizione S-curve (smoothstep) in ~0.75s: arriva esattamente a 0.0 o 1.0 senza coda né scatti!
+    const dir = state === "hugged" ? 1 : -1;
+    hugProgress = THREE.MathUtils.clamp(hugProgress + dir * safeDt * 1.35, 0, 1);
+    hugBlend = hugProgress * hugProgress * (3 - 2 * hugProgress);
 
     if (ready && mixer) {
-      // 1. Imposta direttamente il tempo esatto nella parte centrale e 100% pulita di Idle (6.20s .. 8.50s)!
-      //    Oscillazione sinusoidale morbidissima: ZERO tagli, ZERO salti, ZERO sfarfallii!
-      const idlePhase = 0.5 - 0.5 * Math.cos(elapsed * 1.15);
-      const idleTime = 6.20 + idlePhase * 2.30;
-      mixer.setTime(idleTime);
+      // 1. Posa base: Idle pulita (6.20s..8.50s) quando hugBlend < 1, Upright esatta quando hugBlend === 1
+      if (hugBlend < 1) {
+        const idlePhase = 0.5 - 0.5 * Math.cos(elapsed * 1.10);
+        const idleTime = 6.20 + idlePhase * 2.30;
+        mixer.setTime(idleTime);
+      }
 
-      // 2. Se in transizione o in abbraccio, slerp pulito osso-per-osso verso la posa Upright campionata
-      if (hugBlend > 0.002) {
+      // 2. Slerp morbido osso-per-osso verso la posa Upright (senza salti!)
+      if (hugBlend > 0) {
         for (const [node, up] of uprightPose.entries()) {
-          node.position.lerp(up.pos, hugBlend);
-          node.quaternion.slerp(up.quat, hugBlend);
+          if (hugBlend >= 1) {
+            node.position.copy(up.pos);
+            node.quaternion.copy(up.quat);
+          } else {
+            node.position.lerp(up.pos, hugBlend);
+            node.quaternion.slerp(up.quat, hugBlend);
+          }
         }
       }
 
       // 3. Centraggio statico interpolato tra idleOffset e hugOffset (ZERO feedback loop!)
       modelHolder.position.lerpVectors(idleOffset, hugOffset, hugBlend);
-      if (hugBlend > 0.01) {
+      if (hugBlend > 0) {
         modelHolder.position.x += hugBlend * Math.sin(elapsed * 1.45) * 0.008;
       }
       hitMesh.position.set(0, THREE.MathUtils.lerp(0.13, 0.16, hugBlend), 0);
@@ -322,17 +331,15 @@ export function createKoala() {
       const twitchL = earTwitchL < 0 ? Math.sin((earTwitchL / -0.22) * Math.PI) * 0.14 : 0;
       const twitchR = earTwitchR < 0 ? Math.sin((earTwitchR / -0.22) * Math.PI) * 0.14 : 0;
 
-      // 5. Layer procedurale ABBRACCIO (applicato SOLO quando hugBlend > 0.01!)
+      // 5. Layer procedurale ABBRACCIO (continuo su 0..1, ZERO soglie brusche!)
       const cuddlePulse = Math.sin(elapsed * 2.1);
 
-      if (hugBlend > 0.01) {
-        // Colonna leggermente incurvata in abbraccio + respiro calmo
+      if (hugBlend > 0) {
         for (const sp of bones.spines) {
           mulLocalAxis(sp, axisZ, -hugBlend * (0.065 + cuddlePulse * 0.012));
           mulLocalAxis(sp, axisX, hugBlend * Math.sin(elapsed * 1.45) * 0.025);
         }
 
-        // Braccia avvolgenti a 2 giunti + dita strette dolcemente
         if (bones.lClav) bones.lClav.quaternion.slerp(Q_CLIMB_L_CLAV, hugBlend * 0.72);
         if (bones.rClav) bones.rClav.quaternion.slerp(Q_CLIMB_R_CLAV, hugBlend * 0.72);
         if (bones.lUpperArm) bones.lUpperArm.quaternion.slerp(Q_CLIMB_L_ARM, hugBlend * 0.85);
@@ -354,24 +361,26 @@ export function createKoala() {
         const fingerGrip = -hugBlend * (0.52 + cuddlePulse * 0.07);
         for (const f of bones.fingers) mulLocalAxis(f, axisZ, fingerGrip);
 
-        // Zampette posteriori piegate in presa
         if (bones.lThigh) bones.lThigh.quaternion.slerp(Q_CLIMB_L_THIGH, hugBlend * 0.80);
         if (bones.rThigh) bones.rThigh.quaternion.slerp(Q_CLIMB_R_THIGH, hugBlend * 0.80);
         if (bones.lCalf) bones.lCalf.quaternion.slerp(Q_CLIMB_L_CALF, hugBlend * 0.80);
         if (bones.rCalf) bones.rCalf.quaternion.slerp(Q_CLIMB_R_CALF, hugBlend * 0.80);
+      }
 
-        // Testolina dolcemente reclinata di lato in coccola
-        if (bones.head) {
+      // Testa: transizione 100% continua tra sguardo idle (1-hugBlend) e coccola di lato (hugBlend)!
+      if (bones.head) {
+        let idleYaw = 0;
+        if (userWorldPos && hugBlend < 1) {
+          tmpTarget.copy(userWorldPos);
+          group.worldToLocal(tmpTarget);
+          idleYaw = THREE.MathUtils.clamp(Math.atan2(tmpTarget.x, Math.max(0.2, tmpTarget.z)) * 0.32, -0.32, 0.32);
+        }
+        const blendYaw = idleYaw * (1 - hugBlend) + Math.sin(elapsed * 1.1) * 0.12 * hugBlend;
+        mulLocalAxis(bones.head, axisY, blendYaw);
+        if (hugBlend > 0) {
           mulLocalAxis(bones.head, axisX, hugBlend * (0.26 + Math.sin(elapsed * 1.4) * 0.06));
-          mulLocalAxis(bones.head, axisY, hugBlend * Math.sin(elapsed * 1.1) * 0.12);
           mulLocalAxis(bones.head, axisZ, -hugBlend * (0.12 + Math.sin(elapsed * 1.8) * 0.03));
         }
-      } else if (bones.head && userWorldPos) {
-        // In Idle guarda dolcemente verso di te con lievi movimenti
-        tmpTarget.copy(userWorldPos);
-        group.worldToLocal(tmpTarget);
-        const yaw = THREE.MathUtils.clamp(Math.atan2(tmpTarget.x, Math.max(0.2, tmpTarget.z)) * 0.35, -0.35, 0.35);
-        mulLocalAxis(bones.head, axisY, yaw);
       }
 
       // Orecchie (micro-scatti delicati)
