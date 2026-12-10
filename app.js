@@ -1409,22 +1409,18 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
           group: wrapper,
           baseScale,
           scaleFactor,
-          primaryRoot: root,
-          altRoot: null,
-          altRoot2: null,
+          variantRoots: [root],
+          variantLoading: [false],
+          variantPromises: [null],
           variantIndex: 0,
           swapAnim: null,
-          altLoading: false,
-          altLoading2: false,
         };
         placedAssets.set(assetDef.id, entryObj);
 
-        // Precarica silenziosamente le varianti magiche del Quadro Albero
-        if (assetDef.altFile) {
-          preloadAssetVariant(entryObj, 1);
-        }
-        if (assetDef.altFile2) {
-          preloadAssetVariant(entryObj, 2);
+        // Precarica silenziosamente tutte le varianti magiche (Quadro Albero, Cornice Oro, ...)
+        const variantUrls = getAssetVariantUrls(assetDef);
+        for (let v = 1; v <= variantUrls.length; v++) {
+          preloadAssetVariant(entryObj, v);
         }
 
         selectedAssetId = assetDef.id;
@@ -1442,13 +1438,29 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
   });
 }
 
+function getAssetVariantUrls(def) {
+  if (!def) return [];
+  if (Array.isArray(def.altFiles) && def.altFiles.length > 0) {
+    return def.altFiles.filter(Boolean);
+  }
+  const urls = [];
+  if (def.altFile) urls.push(def.altFile);
+  if (def.altFile2) urls.push(def.altFile2);
+  return urls;
+}
+
+function hasAssetVariants(def) {
+  return getAssetVariantUrls(def).length > 0;
+}
+
 function preloadAssetVariant(entry, which = 1) {
-  const url = which === 2 ? entry?.def?.altFile2 : entry?.def?.altFile;
-  const rootKey = which === 2 ? "altRoot2" : "altRoot";
-  const loadKey = which === 2 ? "altLoading2" : "altLoading";
-  if (!entry || !url || entry[rootKey] || entry[loadKey]) return Promise.resolve(entry?.[rootKey] || null);
-  entry[loadKey] = true;
-  return new Promise((resolve) => {
+  const urls = getAssetVariantUrls(entry?.def);
+  const url = urls[which - 1];
+  if (!entry || !url) return Promise.resolve(null);
+  if (entry.variantRoots[which]) return Promise.resolve(entry.variantRoots[which]);
+  if (entry.variantPromises[which]) return entry.variantPromises[which];
+  entry.variantLoading[which] = true;
+  const promise = new Promise((resolve) => {
     gltfLoader.load(
       url,
       (gltf) => {
@@ -1459,47 +1471,44 @@ function preloadAssetVariant(entry, which = 1) {
         altRoot.position.set(-altCenter.x, -altCenter.y, 0);
         altRoot.visible = false;
         entry.group.add(altRoot);
-        entry[rootKey] = altRoot;
-        entry[loadKey] = false;
+        entry.variantRoots[which] = altRoot;
+        entry.variantLoading[which] = false;
+        entry.variantPromises[which] = null;
         resolve(altRoot);
       },
       undefined,
       (err) => {
         console.error("Alt GLB load error", url, err);
-        entry[loadKey] = false;
+        entry.variantLoading[which] = false;
+        entry.variantPromises[which] = null;
         resolve(null);
       }
     );
   });
+  entry.variantPromises[which] = promise;
+  return promise;
 }
 
 async function toggleAssetVariant(assetId) {
   const entry = placedAssets.get(assetId);
-  if (!entry || !entry.def?.altFile) return false;
+  const urls = getAssetVariantUrls(entry?.def);
+  if (!entry || urls.length === 0) return false;
   if (entry.swapAnim) return true;
-  const maxVariants = entry.def?.altFile2 ? 3 : 2;
+  const maxVariants = 1 + urls.length;
   const targetIdx = (entry.variantIndex + 1) % maxVariants;
-  if (targetIdx === 1 && !entry.altRoot) {
-    setStatus(`✨ Carico foto magiche di ${entry.def.label}...`, "#fde047");
-    const loaded = await preloadAssetVariant(entry, 1);
+  if (targetIdx > 0 && !entry.variantRoots[targetIdx]) {
+    setStatus(`✨ Carico foto ${targetIdx}/${urls.length}...`, "#fde047");
+    const loaded = await preloadAssetVariant(entry, targetIdx);
     if (!loaded) {
       setStatus("⚠ Errore caricamento foto quadro", "#fb923c");
-      return false;
-    }
-  } else if (targetIdx === 2 && !entry.altRoot2) {
-    setStatus(`🖼️ Carico Dittico Moderno di ${entry.def.label}...`, "#fde047");
-    const loaded = await preloadAssetVariant(entry, 2);
-    if (!loaded) {
-      setStatus("⚠ Errore caricamento dittico", "#fb923c");
       return false;
     }
   }
   entry.swapAnim = { progress: 0, swapped: false, targetIdx };
   pulseHaptics(0.55, 85);
   const msg =
-    targetIdx === 1 ? `✨ ${entry.def.label} → Trittico 3 Foto in Legno!` :
-    targetIdx === 2 ? `🖼️ ${entry.def.label} → Dittico 2 Quadretti Moderni!` :
-                      `🖼️ ${entry.def.label} → Quadro Originale`;
+    targetIdx === 0 ? `🖼️ ${entry.def.label} → Foto originale` :
+                      `📷 ${entry.def.label} → Foto ${targetIdx}/${urls.length}`;
   setStatus(msg, targetIdx === 0 ? "#7dd3fc" : "#fde047");
   return true;
 }
@@ -1509,7 +1518,7 @@ function updateAssetSwaps(dt) {
   for (const entry of placedAssets.values()) {
     const anim = entry.swapAnim;
     if (!anim) continue;
-    const getRoot = (idx) => (idx === 0 ? entry.primaryRoot : idx === 1 ? entry.altRoot : entry.altRoot2);
+    const getRoot = (idx) => entry.variantRoots[idx] || null;
     anim.progress = Math.min(1, anim.progress + safeDt * 1.9);
     const p = anim.progress;
     // Transizione elegante a rotazione/chiusura orizzontale morbida (~0.52s)
@@ -1521,8 +1530,7 @@ function updateAssetSwaps(dt) {
       if (!anim.swapped) {
         anim.swapped = true;
         entry.variantIndex = anim.targetIdx;
-        [0, 1, 2].forEach((idx) => {
-          const r = getRoot(idx);
+        entry.variantRoots.forEach((r, idx) => {
           if (r) {
             r.visible = idx === entry.variantIndex;
             r.scale.x = idx === entry.variantIndex ? 0.02 : 1;
@@ -1534,8 +1542,7 @@ function updateAssetSwaps(dt) {
       if (next) next.scale.x = Math.max(0.02, s);
     }
     if (p >= 1) {
-      [0, 1, 2].forEach((idx) => {
-        const r = getRoot(idx);
+      entry.variantRoots.forEach((r) => {
         if (r) r.scale.x = 1;
       });
       entry.swapAnim = null;
@@ -1622,8 +1629,8 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "grabAsset") {
     selectedAssetId = assetId;
     const entry = placedAssets.get(assetId);
-    // Se il quadro ha una variante magica (es. Quadro Albero -> 3 Foto in Legno), il click/trigger lo trasforma anche se bloccato!
-    if (entry?.def?.altFile) {
+    // Se il quadro ha varianti magiche (altFile/altFiles), il click/trigger lo trasforma anche se bloccato!
+    if (hasAssetVariants(entry?.def)) {
       toggleAssetVariant(assetId);
     } else if (isLocked(`asset:${assetId}`)) {
       setStatus(`🔒 "${entry?.def.label || assetId}" è bloccato!`, "#fca5a5");
@@ -1890,8 +1897,8 @@ function updateHandGestures(dt) {
     const box = new THREE.Box3();
     for (const target of activeTargets) {
       const act = target.userData?.action;
-      // Permette il tap col dito sui quadri magici (altFile) per trasformarli, ignorando gli altri oggetti (si spostano col pizzico)
-      if (act === "grabAsset" && !placedAssets.get(target.userData.assetId)?.def?.altFile) continue;
+      // Permette il tap col dito sui quadri magici (altFile/altFiles) per trasformarli, ignorando gli altri oggetti (si spostano col pizzico)
+      if (act === "grabAsset" && !hasAssetVariants(placedAssets.get(target.userData.assetId)?.def)) continue;
       box.setFromObject(target).expandByScalar(0.022);
       if (box.containsPoint(pos)) {
         handleAction(target);
@@ -1987,7 +1994,7 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
     } else {
       key = act.replace("grab", "").toLowerCase();
     }
-    const isMagicAsset = act === "grabAsset" && Boolean(placedAssets.get(hitObj.userData.assetId)?.def?.altFile);
+    const isMagicAsset = act === "grabAsset" && hasAssetVariants(placedAssets.get(hitObj.userData.assetId)?.def);
     if (isLocked(key)) {
       if (act === "koala" || isMagicAsset) handleAction(hitObj);
       else setStatus("🔒 Oggetto bloccato! Sblocca prima col lucchetto.", "#fca5a5");
