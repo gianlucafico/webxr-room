@@ -1123,6 +1123,10 @@ catalogGroup.position.set(-0.78, 1.25, -0.78);
 catalogGroup.rotation.y = 0.42;
 scene.add(catalogGroup);
 
+function setCatalogVisible(visible) {
+  catalogGroup.visible = visible;
+}
+
 function buildCatalogPanel() {
   const numRows = Math.ceil(ASSET_CATALOG.length / 2);
   const extraY = Math.max(0, numRows - 5) * 0.064;
@@ -1146,6 +1150,9 @@ function buildCatalogPanel() {
   const titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.058), new THREE.MeshBasicMaterial({ map: titleTex }));
   titleMesh.position.set(0, 0.32, 0.008);
   catalogGroup.add(titleMesh);
+
+  // Pulsante ✕ per chiudere il pannello (oltre al click sull'orologio)
+  catalogGroup.add(makeActionButton("✕", 0.19, 0.36, 0.012, "hideCatalog", 0.06));
 
   // Bottoni oggetti in griglia 2 colonne con lucchetto 🔒/🔓 accanto al nome di ogni oggetto!
   ASSET_CATALOG.forEach((asset, idx) => {
@@ -1236,6 +1243,7 @@ function buildCatalogPanel() {
     stTex.needsUpdate = true;
   };
   updatePanelStatus("Pronto! Posiziona e premi 💾 Salva Stanza", "#7dd3fc");
+  setCatalogVisible(false);
 }
 
 function getGroupByKey(key) {
@@ -1631,6 +1639,7 @@ function handleAction(hitObj, sourceController = null) {
     else setStatus("📐 Lucernario selezionato! Usa frecce o Scala +/−", "#93c5fd");
   }
   else if (action === "toggleLock") toggleLock(lockKey);
+  else if (action === "hideCatalog") setCatalogVisible(false);
   else if (action === "nextPage" && readerGroup.visible) triggerFlip(1);
   else if (action === "prevPage" && readerGroup.visible) triggerFlip(-1);
   else if (action === "tiltReaderUp" && readerGroup.visible) tiltOpenBook(0.175);
@@ -1641,6 +1650,14 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "grabReader" && sourceController) startGrab("reader", sourceController);
   else if (action === "grabCatalog" && sourceController) startGrab("catalog", sourceController);
   else if (action === "grabAsset") {
+    // L'Orologio Riccioli è l'interruttore del pannello: click apre, ri-click chiude.
+    if (assetId === "orologio") {
+      const opening = !catalogGroup.visible;
+      setCatalogVisible(opening);
+      pulseHaptics(0.55, 85);
+      setStatus(opening ? "🕰️ Pannello oggetti aperto" : "🕰️ Pannello oggetti chiuso", "#7dd3fc");
+      return;
+    }
     selectedAssetId = assetId;
     const entry = placedAssets.get(assetId);
     // Se il quadro ha varianti magiche (altFile/altFiles), il click/trigger lo trasforma anche se bloccato!
@@ -1911,8 +1928,8 @@ function updateHandGestures(dt) {
     const box = new THREE.Box3();
     for (const target of activeTargets) {
       const act = target.userData?.action;
-      // Permette il tap col dito sui quadri magici (altFile/altFiles) per trasformarli, ignorando gli altri oggetti (si spostano col pizzico)
-      if (act === "grabAsset" && !hasAssetVariants(placedAssets.get(target.userData.assetId)?.def)) continue;
+      // Permette il tap col dito sui quadri magici (altFile/altFiles) e sull'orologio-interruttore, ignorando gli altri oggetti
+      if (act === "grabAsset" && target.userData.assetId !== "orologio" && !hasAssetVariants(placedAssets.get(target.userData.assetId)?.def)) continue;
       box.setFromObject(target).expandByScalar(0.022);
       if (box.containsPoint(pos)) {
         handleAction(target);
@@ -1986,6 +2003,14 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
 
   const hitObj = hits[0].object;
   const act = hitObj.userData?.action;
+  if (act === "grabAsset" && hitObj.userData.assetId === "orologio") {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    const opening = !catalogGroup.visible;
+    setCatalogVisible(opening);
+    setStatus(opening ? "🕰️ Pannello oggetti aperto" : "🕰️ Pannello oggetti chiuso", "#7dd3fc");
+    return;
+  }
   if (act === "grabAsset" || act === "grabSkylight" || act === "physicalBook" || act === "koala" || act === "grabReader" || act === "grabCatalog") {
     e.stopImmediatePropagation();
     e.preventDefault();
