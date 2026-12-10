@@ -1504,12 +1504,26 @@ async function toggleAssetVariant(assetId) {
       return false;
     }
   }
-  entry.swapAnim = { progress: 0, swapped: false, targetIdx };
-  pulseHaptics(0.55, 85);
   const msg =
     targetIdx === 0 ? `🖼️ ${entry.def.label} → Foto originale` :
                       `📷 ${entry.def.label} → Foto ${targetIdx}/${urls.length}`;
-  setStatus(msg, targetIdx === 0 ? "#7dd3fc" : "#fde047");
+  const msgColor = targetIdx === 0 ? "#7dd3fc" : "#fde047";
+  pulseHaptics(0.55, 85);
+  // Cambio istantaneo (cornice ferma): si scambia solo la foto, nessuna animazione del quadro.
+  if (entry.def?.swapStyle === "instant") {
+    entry.swapAnim = null;
+    entry.variantIndex = targetIdx;
+    entry.variantRoots.forEach((r, idx) => {
+      if (r) {
+        r.visible = idx === targetIdx;
+        r.scale.x = 1;
+      }
+    });
+    setStatus(msg, msgColor);
+    return true;
+  }
+  entry.swapAnim = { progress: 0, swapped: false, targetIdx };
+  setStatus(msg, msgColor);
   return true;
 }
 
