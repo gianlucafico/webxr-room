@@ -18,5 +18,6 @@
   { "id": "diorama_sevilla", "label": "🇪🇸 Diorama Sevilla","file": "./assets/diorama_sevilla.glb?v=1",            "size": 0.44 },
   { "id": "statuetta_trio",  "label": "🛡️ Statuetta Trio", "file": "./assets/statuetta_trio.glb?v=3",             "size": 0.30 },
   { "id": "dance_3d",        "label": "💃 Ballo 3D",        "file": "./assets/dance_3d.glb?v=4",                   "size": 0.34 },
-  { "id": "dance_meshy",     "label": "💃 Ballo 360° Meshy","file": "./assets/dance_meshy_3d.glb?v=1",             "size": 0.36 }
+  { "id": "dance_meshy",     "label": "💃 Ballo 360° Meshy","file": "./assets/dance_meshy_3d.glb?v=1",             "size": 0.36 },
+  { "id": "mobile_tv_flottante", "label": "📺 Mobile TV Flottante", "file": "./assets/floating_entertainment_center_to_scale.glb?v=1", "size": 1.87 }
 ]
