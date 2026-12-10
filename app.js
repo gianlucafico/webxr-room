@@ -1579,7 +1579,7 @@ async function spawnAllAssets() {
   statusText.textContent = "Tutti i 9 oggetti caricati! Afferrali per posizionarli nella stanza.";
 }
 
-function startGrab(key, controller, input = "select") {
+function startGrab(key, controller) {
   const actualKey = key === "reader" ? getCurrentReaderKey() : key;
   if (isLocked(actualKey)) {
     setStatus("🔒 Oggetto bloccato! Tocca 🔒 nel menu per sbloccarlo.", "#fca5a5");
@@ -1595,7 +1595,6 @@ function startGrab(key, controller, input = "select") {
     group,
     key: actualKey,
     controller,
-    input,
     offsetPos: group.position.clone().sub(ctrlPos),
     startCtrlYaw: getYaw(controller),
     startGroupYaw: group.rotation.y,
@@ -1606,10 +1605,8 @@ function startGrab(key, controller, input = "select") {
   statusText.textContent = "Spostamento attivo: rilascia per salvare la posizione.";
 }
 
-function endGrab(controller, input = null) {
+function endGrab(controller) {
   if (!grabState || (controller && grabState.controller !== controller)) return;
-  // Ogni input rilascia solo la presa che ha iniziato (trigger ≠ grip)
-  if (input && grabState.input !== input) return;
   const key = grabState.key;
   const grp = grabState.group;
   grabState = null;
@@ -1638,7 +1635,8 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "grabSkylight") {
     selectedAssetId = "__skylight__";
     if (isLocked("skylight")) setStatus("🔒 Lucernario bloccato! Tocca 🔒 per sbloccarlo.", "#fca5a5");
-    else setStatus("📐 Lucernario selezionato! Tieni premuto GRIP per spostarlo.", "#93c5fd");
+    else if (sourceController) startGrab("skylight", sourceController);
+    else setStatus("📐 Lucernario selezionato! Usa frecce o Scala +/−", "#93c5fd");
   }
   else if (action === "toggleLock") toggleLock(lockKey);
   else if (action === "hideCatalog") setCatalogVisible(false);
@@ -1661,15 +1659,16 @@ function handleAction(hitObj, sourceController = null) {
       return;
     }
     selectedAssetId = assetId;
-    updateSelectionBox();
     const entry = placedAssets.get(assetId);
     // Se il quadro ha varianti magiche (altFile/altFiles), il click/trigger lo trasforma anche se bloccato!
     if (hasAssetVariants(entry?.def)) {
       toggleAssetVariant(assetId);
     } else if (isLocked(`asset:${assetId}`)) {
       setStatus(`🔒 "${entry?.def.label || assetId}" è bloccato!`, "#fca5a5");
+    } else if (sourceController) {
+      startGrab(`asset:${assetId}`, sourceController);
     } else {
-      setStatus(`"${entry?.def.label || assetId}" selezionato. Tieni premuto GRIP per spostarlo.`, "#93c5fd");
+      statusText.textContent = `Selezionato "${entry?.def.label || assetId}". Usa Scala -/+ o Grip per spostarlo.`;
     }
   }
   else if (action === "toggleAsset") {
@@ -1729,9 +1728,9 @@ for (let i = 0; i < 2; i++) {
     if (hits.length > 0) handleAction(hits[0].object, controller);
   });
 
-  controller.addEventListener("selectend", () => endGrab(controller, "select"));
+  controller.addEventListener("selectend", () => endGrab(controller));
 
-  // Tasto Grip (Squeeze) = UNICO tasto che afferra/sposta oggetti e menu
+  // Tasto Grip (Squeeze) sui controller Quest: afferra l'oggetto puntato oppure libreria/libro!
   controller.addEventListener("squeezestart", () => {
     tempMatrix.identity().extractRotation(controller.matrixWorld);
     raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
@@ -1740,30 +1739,26 @@ for (let i = 0; i < 2; i++) {
     const hits = raycaster.intersectObjects(activeTargets, false);
     const hitAct = hits.length > 0 ? hits[0].object.userData?.action : null;
     if (hitAct === "grabReader" || hitAct === "nextPage" || hitAct === "prevPage" || hitAct === "closeBook" || hitAct === "tiltReaderUp" || hitAct === "tiltReaderDown") {
-      startGrab("reader", controller, "grip");
+      startGrab("reader", controller);
     } else if (hitAct === "grabAsset") {
-      startGrab(`asset:${hits[0].object.userData.assetId}`, controller, "grip");
+      startGrab(`asset:${hits[0].object.userData.assetId}`, controller);
     } else if (hitAct === "grabSkylight") {
       selectedAssetId = "__skylight__";
-      startGrab("skylight", controller, "grip");
-    } else if (hitAct === "grabCatalog") {
-      startGrab("catalog", controller, "grip");
+      startGrab("skylight", controller);
     } else if (hitAct === "koala") {
-      startGrab("koala", controller, "grip");
+      startGrab("koala", controller);
     } else if (hitAct === "physicalBook") {
       selectedBookId = hits[0].object.userData.bookId;
-      startGrab(`book:${selectedBookId}`, controller, "grip");
+      startGrab(`book:${selectedBookId}`, controller);
     } else if (readerGroup.visible) {
-      startGrab("reader", controller, "grip");
-    } else if (selectedAssetId === "__skylight__") {
-      startGrab("skylight", controller, "grip");
+      startGrab("reader", controller);
     } else if (selectedAssetId && placedAssets.has(selectedAssetId)) {
-      startGrab(`asset:${selectedAssetId}`, controller, "grip");
+      startGrab(`asset:${selectedAssetId}`, controller);
     } else if (selectedBookId && physicalBooks.has(selectedBookId)) {
-      startGrab(`book:${selectedBookId}`, controller, "grip");
+      startGrab(`book:${selectedBookId}`, controller);
     }
   });
-  controller.addEventListener("squeezeend", () => endGrab(controller, "grip"));
+  controller.addEventListener("squeezeend", () => endGrab(controller));
 
   controllers.push(controller);
 
