@@ -4,6 +4,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
+import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=1";
 
 // ============================================================================
@@ -1412,7 +1413,14 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
         interactables.push(hitMesh);
 
         scene.add(wrapper);
+        let gaze = null;
+        if (assetDef.gaze) {
+          // box nello spazio locale del wrapper (root centrato sul proprio pivot)
+          const gbox = new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center));
+          gaze = createGaze(wrapper, gbox, assetDef.gaze);
+        }
         const entryObj = {
+          gaze,
           def: assetDef,
           group: wrapper,
           baseScale,
@@ -2687,6 +2695,7 @@ renderer.setAnimationLoop((time, frame) => {
 
   updateKoala(dt);
   updateAssetSwaps(dt);
+  { const gt = performance.now() / 1000; for (const e of placedAssets.values()) if (e.gaze) e.gaze.update(renderer, camera, gt); }
   skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
 
   renderer.render(scene, camera);
