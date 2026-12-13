@@ -839,18 +839,18 @@ function fromRoomRel(rel) {
   };
 }
 
-function applyRoomRelativeLayout() {
-  // Usa il fallback roomRel SOLO se non abbiamo una Persistent Anchor attiva!
-  if (roomRelApplied || roomAnchor || lastAnchorFrame) return;
+function applyRoomRelativeLayout(force = false) {
+  // Usa il fallback roomRel SOLO se non abbiamo una Persistent Anchor attiva (o se forzato)!
+  if (!force && (roomRelApplied || roomAnchor || lastAnchorFrame)) return false;
   const rf = getRoomFrame();
-  if (!rf) return;
+  if (!rf) return false;
   const data = readSavedLayout();
-  if (data.roomAnchorUuid) return; // aspetta il ripristino dell'ancora persistente!
+  if (!force && data.roomAnchorUuid) return false; // aspetta il ripristino dell'ancora persistente!
   roomRelApplied = true;
   let restored = 0;
 
   const applyOne = (key, entryData) => {
-    if (!entryData || !entryData.roomRel || restoredKeys.has(key)) return;
+    if (!entryData || !entryData.roomRel || (!force && restoredKeys.has(key))) return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromRoomRel(entryData.roomRel);
@@ -871,7 +871,24 @@ function applyRoomRelativeLayout() {
     for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
   }
   if (restored > 0) {
-    setStatus(`Stanza allineata (${restored} ogg.)`, "#7dd3fc");
+    setStatus(`🧱 Stanza allineata ai muri (${restored} ogg.)`, "#7dd3fc");
+  }
+  return restored > 0;
+}
+
+function realignSavedRoom(preferWalls = false) {
+  restoredKeys.clear();
+  appliedAnchorFrame = null;
+  roomRelApplied = false;
+  pulseHaptics(0.65, 90);
+  if (!preferWalls && roomAnchor && lastAnchorFrame) {
+    appliedAnchorFrame = { pos: lastAnchorFrame.pos.clone(), yaw: lastAnchorFrame.yaw, quat: lastAnchorFrame.quat.clone() };
+    applyAllAnchorRelObjects(appliedAnchorFrame, false);
+    setStatus("📍 Oggetti riallineati all'ancora stanza!", "#4ade80");
+    return;
+  }
+  if (!applyRoomRelativeLayout(true)) {
+    setStatus("⏳ Attendo ancora o muri stanza...", "#fde047");
   }
 }
 
@@ -2667,11 +2684,21 @@ function applyAllAnchorRelObjects(aFrame, onlyUnrestored = false) {
 
 let pendingFinishSaveAfterAnchor = false;
 let anchorRestoreAttempts = 0;
+let boundResetRefSpace = null;
+let prevLeftYPressed = false;
+let lastLeftYPressMs = 0;
 
 function handleAnchors(frame) {
   const session = renderer.xr.getSession();
   const refSpace = renderer.xr.getReferenceSpace();
   if (!session || !refSpace) return;
+
+  if (boundResetRefSpace !== refSpace && typeof refSpace.addEventListener === "function") {
+    boundResetRefSpace = refSpace;
+    refSpace.addEventListener("reset", () => {
+      realignSavedRoom(false);
+    });
+  }
 
   // 1. Ripristino dell'UNICA Persistent Room Anchor con retry automatico (se il Quest 3 sta ancora riconoscendo la stanza)
   if (pendingAnchorRestore && !anchorBusy) {
@@ -2689,7 +2716,11 @@ function handleAnchors(frame) {
         .catch(() => {
           roomAnchor = null;
           anchorRestoreAttempts++;
-          setStatus(`⏳ Cerco stanza (${anchorRestoreAttempts}) — guarda al centro...`, "#fde047");
+          if (anchorRestoreAttempts >= 2 && !roomRelApplied) {
+            applyRoomRelativeLayout(true);
+          } else {
+            setStatus(`⏳ Cerco stanza (${anchorRestoreAttempts}) — guarda al centro...`, "#fde047");
+          }
           setTimeout(() => {
             if (!roomAnchor && renderer.xr.isPresenting) pendingAnchorRestore = true;
           }, 1800);
@@ -2847,6 +2878,27 @@ renderer.setAnimationLoop((time, frame) => {
 
   if (renderer.xr.isPresenting && !grabState) {
     updateHandGestures(dt);
+  }
+
+  // Tasto Y sul controller sinistro: riallinea gli oggetti alle coordinate fisiche salvate (doppio tap = forza muri Room Setup)
+  if (renderer.xr.isPresenting) {
+    const sess = renderer.xr.getSession();
+    let yDown = false;
+    if (sess) {
+      for (const src of sess.inputSources) {
+        if (src.handedness === "left" && src.gamepad && src.gamepad.buttons[5]?.pressed) {
+          yDown = true;
+          break;
+        }
+      }
+    }
+    if (yDown && !prevLeftYPressed) {
+      const now = performance.now();
+      const doubleTap = (now - lastLeftYPressMs) < 1500;
+      lastLeftYPressMs = now;
+      realignSavedRoom(doubleTap || !roomAnchor);
+    }
+    prevLeftYPressed = yDown;
   }
 
   updateKoala(dt);
