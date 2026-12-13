@@ -2611,18 +2611,63 @@ async function boot() {
 
   // Ripristina automaticamente gli oggetti 3D gia' posizionati in precedenza
   const saved = readSavedLayout();
+  const preloadEl = document.getElementById("preload-status");
   if (saved.assets && Object.keys(saved.assets).length > 0) {
+    const loadPromises = [];
     for (const [id, pose] of Object.entries(saved.assets)) {
       if (id.startsWith("occluder_") || pose?.isOccluder) {
         spawnOccluder(id, pose);
         continue;
       }
       const def = ASSET_CATALOG.find((a) => a.id === id);
-      if (def) spawnAsset(def, pose);
+      if (def) loadPromises.push({ def, pose });
     }
     if (!saved.assets.orologio) setCatalogVisible(true);
+
+    const total = loadPromises.length;
+    if (total > 0) {
+      let done = 0;
+      let okCount = 0;
+      const arWasEnabled = navigator.xr && !arBtn.disabled;
+      if (arWasEnabled) {
+        arBtn.disabled = true;
+        arBtn.textContent = `⏳ Caricamento (0/${total})...`;
+      }
+      if (preloadEl) preloadEl.textContent = `⏳ Caricamento scena (0/${total})...`;
+
+      const loadWithRetry = async (def, pose) => {
+        let res = await spawnAsset(def, pose);
+        if (!res) res = await spawnAsset(def, pose);
+        done++;
+        if (res) okCount++;
+        if (preloadEl) preloadEl.textContent = `⏳ Caricamento scena (${done}/${total})...`;
+        if (arWasEnabled) arBtn.textContent = `⏳ Caricamento (${done}/${total})...`;
+      };
+
+      await Promise.all(loadPromises.map(({ def, pose }) => loadWithRetry(def, pose)));
+      if (preloadEl) {
+        if (okCount === total) {
+          preloadEl.textContent = `✅ Tutti caricati (${okCount}/${total})! Premi Entra in Passthrough AR.`;
+          preloadEl.style.color = "#86efac";
+        } else {
+          preloadEl.textContent = `⚠ Caricati ${okCount}/${total} (controlla Wi-Fi o ricarica)`;
+          preloadEl.style.color = "#fde047";
+        }
+      }
+      if (arWasEnabled) {
+        arBtn.disabled = false;
+        arBtn.textContent = "Entra in Passthrough AR";
+      }
+    } else if (preloadEl) {
+      preloadEl.textContent = "✅ Scena pronta! Premi Entra in Passthrough AR.";
+      preloadEl.style.color = "#86efac";
+    }
   } else {
     setCatalogVisible(true);
+    if (preloadEl) {
+      preloadEl.textContent = "✅ Scena pronta! Premi Entra in Passthrough AR.";
+      preloadEl.style.color = "#86efac";
+    }
   }
 }
 boot();
