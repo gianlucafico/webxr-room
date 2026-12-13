@@ -18,6 +18,9 @@
       inset: 0;
       z-index: 1;
     }
+    #canvas-container canvas {
+      visibility: hidden;
+    }
     #hud {
       position: fixed;
       top: 16px;
@@ -64,7 +67,7 @@
       opacity: 0.8;
     }
     .desktop-controls {
-      display: flex;
+      display: none;
       gap: 8px;
       margin-top: 10px;
       flex-wrap: wrap;
@@ -96,8 +99,7 @@
     <div class="panel">
       <h1>Stanza 3D — Passthrough</h1>
       <p id="status-text">
-        Anteprima 3D attiva. Apri questo link nel <strong>Meta Quest Browser</strong> e premi
-        <strong>Entra in Passthrough AR</strong> per posizionare e gestire gli oggetti 3D nella tua stanza.
+        Premi <strong>Entra in Passthrough AR</strong> qui sotto per iniziare.
       </p>
       <div class="desktop-controls">
         <button class="btn-sm" id="btn-koala">🐨 Abbraccia Koala</button>
@@ -121,6 +123,6 @@
 
   <button id="ar-btn">Entra in Passthrough AR</button>
 
-  <script type="module" src="./app.js?v=54"></script>
+  <script type="module" src="./app.js?v=55"></script>
 </body>
 </html>

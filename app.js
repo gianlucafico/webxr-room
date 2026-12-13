@@ -2427,6 +2427,7 @@ async function initXR() {
     dirLight.castShadow = false;
     session.addEventListener("end", () => {
       arBtn.style.display = "";
+      renderer.domElement.style.visibility = "hidden";
       renderer.shadowMap.enabled = true;
       dirLight.castShadow = true;
       roomAnchor = null;
@@ -2434,6 +2435,7 @@ async function initXR() {
       appliedAnchorFrame = null;
     });
     arBtn.style.display = "none";
+    renderer.domElement.style.visibility = "visible";
     roomAnchor = null;
     lastAnchorFrame = null;
     appliedAnchorFrame = null;
@@ -2906,7 +2908,9 @@ renderer.setAnimationLoop((time, frame) => {
   { const gt = performance.now() / 1000; for (const e of placedAssets.values()) if (e.gaze) e.gaze.update(renderer, camera, gt); }
   skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
 
-  renderer.render(scene, camera);
+  if (renderer.xr.isPresenting) {
+    renderer.render(scene, camera);
+  }
 });
 
 window.addEventListener("resize", () => {
