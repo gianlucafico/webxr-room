@@ -122,6 +122,11 @@
 
   <button id="ar-btn">Entra in Passthrough AR</button>
 
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js?v=1").catch(() => {});
+    }
+  </script>
   <script type="module" src="./app.js?v=63"></script>
 </body>
 </html>
