@@ -807,9 +807,7 @@ function getRoomFrame() {
     }
   }
   if (!floor) return null;
-  const walls = roomPlanes.filter((p) => p.orientation === "vertical");
-  walls.sort((a, b) => (b.area || 0) - (a.area || 0));
-  const yaw = walls.length ? walls[0].yaw : floor.yaw;
+  const yaw = floor.yaw;
   return { origin: floor.pos, yaw };
 }
 
@@ -930,24 +928,20 @@ function saveLayout(key) {
     koalaHomePos.copy(grp.position);
     koalaHomeRotY = grp.rotation.y;
   }
-  persistLayoutData(data);
-  if (renderer.xr.isPresenting && !roomAnchor) {
-    pendingSaveRoomInXR = true;
-  }
-  setStatus(isReaderKey ? "📖 Posizione fotolibro salvata!" : "Posizione salvata!", "#86efac");
+  setStatus("● Modifica non salvata — premi 💾 Salva Stanza", "#fde047");
 }
 
 function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   const data = readSavedLayout();
-  data.assets = data.assets || {};
+  data.assets = {};
   let count = 0;
   const saveKey = (k) => {
     const grp = getGroupByKey(k);
     if (!grp) return;
-    // Per il koala, se sta abbracciando salviamo comunque la sua posizione "casa"!
     const posArr = (k === "koala" && koalaHugMode !== "none") ? koalaHomePos.toArray() : grp.position.toArray();
     const rotY = (k === "koala" && koalaHugMode !== "none") ? koalaHomeRotY : grp.rotation.y;
     const anchorRel = toAnchorRel(posArr, rotY, aFrame);
+    const calibRel = activeCalibFrame ? toAnchorRel(posArr, rotY, activeCalibFrame) : (data[k]?.calibRel || null);
     const roomRel = toRoomRel(posArr, rotY);
     const isReaderKey = k === "reader" || k.startsWith("reader:");
     const bookRel = k.startsWith("reader:") ? computeBookRel(k.slice(7), posArr, rotY) : null;
@@ -957,6 +951,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       ...(isReaderKey ? { rotX: grp.rotation.x } : {}),
       ...(k === "skylight" ? { scale: skylight.getScale(), enabled: skylight.isEnabled() } : {}),
       ...(anchorRel ? { anchorRel } : {}),
+      ...(calibRel ? { calibRel } : {}),
       ...(bookRel ? { bookRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
@@ -984,9 +979,11 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       }
     }
   }
+  const oldAssets = readSavedLayout().assets || {};
   for (const [id, entry] of placedAssets.entries()) {
     const posArr = entry.group.position.toArray();
     const anchorRel = toAnchorRel(posArr, entry.group.rotation.y, aFrame);
+    const calibRel = activeCalibFrame ? toAnchorRel(posArr, entry.group.rotation.y, activeCalibFrame) : (oldAssets[id]?.calibRel || null);
     const roomRel = toRoomRel(posArr, entry.group.rotation.y);
     data.assets[id] = {
       pos: posArr,
@@ -994,6 +991,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       scale: entry.scaleFactor,
       ...(entry.dims ? { dims: [...entry.dims], isOccluder: true } : {}),
       ...(anchorRel ? { anchorRel } : {}),
+      ...(calibRel ? { calibRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
     count++;
@@ -1297,23 +1295,7 @@ function getGroupByKey(key) {
 function saveAssetPose(id) {
   const entry = placedAssets.get(id);
   if (!entry) return;
-  const data = readSavedLayout();
-  data.assets = data.assets || {};
-  const posArr = entry.group.position.toArray();
-  const anchorRel = toAnchorRel(posArr, entry.group.rotation.y);
-  const roomRel = toRoomRel(posArr, entry.group.rotation.y);
-  data.assets[id] = {
-    pos: posArr,
-    rotY: entry.group.rotation.y,
-    scale: entry.scaleFactor,
-    ...(entry.dims ? { dims: [...entry.dims], isOccluder: true } : {}),
-    ...(anchorRel ? { anchorRel } : {}),
-    ...(roomRel ? { roomRel } : {}),
-  };
-  persistLayoutData(data);
-  if (renderer.xr.isPresenting && !roomAnchor) {
-    pendingSaveRoomInXR = true;
-  }
+  setStatus(`● ${entry.def.label} spostato — premi 💾 Salva Stanza`, "#fde047");
 }
 
 function removeAsset(id) {
@@ -1331,11 +1313,7 @@ function removeAsset(id) {
   }
   placedAssets.delete(id);
   if (selectedAssetId === id) selectedAssetId = null;
-  const data = readSavedLayout();
-  if (data.assets) { delete data.assets[id]; }
-  if (data.anchors) { delete data.anchors[`asset:${id}`]; }
-  persistLayoutData(data);
-  statusText.textContent = `Rimosso ${entry.def.label}.`;
+  setStatus(`● Rimosso ${entry.def.label} — premi 💾 Salva Stanza`, "#fde047");
 }
 
 function refreshSkylightButtonVisual() {
@@ -2689,6 +2667,37 @@ let anchorRestoreAttempts = 0;
 let boundResetRefSpace = null;
 let prevLeftYPressed = false;
 let lastLeftYPressMs = 0;
+let prevLeftXPressed = false;
+let calibP1 = null;
+let activeCalibFrame = null;
+
+function applyCalibFrameToRoom(cFrame) {
+  const data = readSavedLayout();
+  let count = 0;
+  const applyOne = (key, entryData) => {
+    if (!entryData || !entryData.calibRel) return;
+    const grp = getGroupByKey(key);
+    if (!grp) return;
+    const world = fromAnchorRel(entryData.calibRel, cFrame);
+    if (world) {
+      grp.position.fromArray(world.pos);
+      grp.rotation.y = world.rotY;
+      if (key === "koala" && koalaHugMode === "none") {
+        koalaHomePos.copy(grp.position);
+        koalaHomeRotY = grp.rotation.y;
+      }
+      restoredKeys.add(key);
+      count++;
+    }
+  };
+  applyOne("koala", data.koala);
+  applyOne("catalog", data.catalog);
+  applyOne("skylight", data.skylight);
+  if (data.assets) {
+    for (const [id, pose] of Object.entries(data.assets)) applyOne(`asset:${id}`, pose);
+  }
+  return count;
+}
 
 function handleAnchors(frame) {
   const session = renderer.xr.getSession();
@@ -2720,12 +2729,15 @@ function handleAnchors(frame) {
           anchorRestoreAttempts++;
           if (anchorRestoreAttempts >= 2 && !roomRelApplied) {
             applyRoomRelativeLayout(true);
-          } else {
-            setStatus(`⏳ Cerco stanza (${anchorRestoreAttempts}) — guarda al centro...`, "#fde047");
           }
-          setTimeout(() => {
-            if (!roomAnchor && renderer.xr.isPresenting) pendingAnchorRestore = true;
-          }, 1800);
+          if (anchorRestoreAttempts < 3) {
+            setStatus(`⏳ Cerco stanza (${anchorRestoreAttempts}/3)...`, "#fde047");
+            setTimeout(() => {
+              if (!roomAnchor && renderer.xr.isPresenting) pendingAnchorRestore = true;
+            }, 1800);
+          } else {
+            setStatus("⚠ Ancora non trovata: usa 2× X sui 2 spigoli o 💾 Salva", "#fb923c");
+          }
         })
         .finally(() => { anchorBusy = false; });
     } else if (!uuid) {
@@ -2882,18 +2894,56 @@ renderer.setAnimationLoop((time, frame) => {
     updateHandGestures(dt);
   }
 
-  // Tasto Y sul controller sinistro: riallinea gli oggetti alle coordinate fisiche salvate (doppio tap = forza muri Room Setup)
+  // Tasti X e Y sul controller sinistro:
+  //   X (2 spigoli): calibrazione fisica a 2 punti (ignora rotazione polso!)
+  //   Y (1 tap / doppio tap): riallinea ad ancora Quest o muri Room Setup
   if (renderer.xr.isPresenting) {
     const sess = renderer.xr.getSession();
+    const refSpace = renderer.xr.getReferenceSpace();
     let yDown = false;
+    let xDown = false;
+    let leftSrc = null;
     if (sess) {
       for (const src of sess.inputSources) {
-        if (src.handedness === "left" && src.gamepad && src.gamepad.buttons[5]?.pressed) {
-          yDown = true;
+        if (src.handedness === "left" && src.gamepad) {
+          leftSrc = src;
+          if (src.gamepad.buttons[5]?.pressed) yDown = true;
+          if (src.gamepad.buttons[4]?.pressed) xDown = true;
           break;
         }
       }
     }
+    if (xDown && !prevLeftXPressed && leftSrc && frame && refSpace) {
+      const space = leftSrc.targetRaySpace || leftSrc.gripSpace;
+      const pose = space ? frame.getPose(space, refSpace) : null;
+      if (pose) {
+        const p = pose.transform.position;
+        pulseHaptics(0.6, 80);
+        if (!calibP1) {
+          calibP1 = new THREE.Vector3(p.x, p.y, p.z);
+          setStatus("📍 Punto 1 OK! Tocca il 2° spigolo e premi X", "#7dd3fc");
+        } else {
+          const dx = p.x - calibP1.x;
+          const dz = p.z - calibP1.z;
+          if (Math.hypot(dx, dz) < 0.15) {
+            setStatus("⚠ Troppo vicino al Punto 1! Tocca un altro spigolo e premi X", "#fde047");
+          } else {
+            const yaw = Math.atan2(dx, dz);
+            const quat = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, yaw);
+            activeCalibFrame = { pos: calibP1.clone(), yaw, quat };
+            calibP1 = null;
+            const restored = applyCalibFrameToRoom(activeCalibFrame);
+            if (restored > 0) {
+              setStatus(`✅ Stanza allineata ai 2 punti (${restored} ogg.)!`, "#4ade80");
+            } else {
+              setStatus("✅ 2 Punti registrati! Ora premi 💾 Salva Stanza", "#4ade80");
+            }
+          }
+        }
+      }
+    }
+    prevLeftXPressed = xDown;
+
     if (yDown && !prevLeftYPressed) {
       const now = performance.now();
       const doubleTap = (now - lastLeftYPressMs) < 1500;
