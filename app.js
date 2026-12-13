@@ -2821,9 +2821,19 @@ function handleAnchors(frame) {
         pendingFinishSaveAfterAnchor = true;
       })
       .catch((err) => {
-        const { count } = writeAllObjectsToLayout(null);
-        flashSaveButton("⚠ SALV. LOCALE", "#b45309", "#fcd34d", 3200);
-        setStatus(`⚠ Err ancora: ${String(err?.message || err).slice(0, 22)} (${count})`, "#fb923c");
+        if (activeCalibFrame) {
+          const d = readSavedLayout();
+          delete d.roomAnchorUuid;
+          persistLayoutData(d);
+          const { count } = writeAllObjectsToLayout(null);
+          flashSaveButton("✅ SALVATO!", "#16a34a", "#86efac", 3200);
+          pulseHaptics(0.85, 160);
+          setStatus(`✅ SALVATO (2 Punti)! (${count} ogg)`, "#4ade80");
+        } else {
+          const { count } = writeAllObjectsToLayout(null);
+          flashSaveButton("⚠ SALV. LOCALE", "#b45309", "#fcd34d", 3200);
+          setStatus(`⚠ Err ancora: ${String(err?.message || err).slice(0, 22)} (${count})`, "#fb923c");
+        }
       })
       .finally(() => { anchorBusy = false; });
   }
@@ -2920,7 +2930,7 @@ renderer.setAnimationLoop((time, frame) => {
         const p = pose.transform.position;
         pulseHaptics(0.6, 80);
         if (!calibP1) {
-          calibP1 = new THREE.Vector3(p.x, p.y, p.z);
+          calibP1 = new THREE.Vector3(p.x, 0, p.z);
           setStatus("📍 Punto 1 OK! Tocca il 2° spigolo e premi X", "#7dd3fc");
         } else {
           const dx = p.x - calibP1.x;
@@ -2930,7 +2940,7 @@ renderer.setAnimationLoop((time, frame) => {
           } else {
             const yaw = Math.atan2(dx, dz);
             const quat = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, yaw);
-            activeCalibFrame = { pos: calibP1.clone(), yaw, quat };
+            activeCalibFrame = { pos: new THREE.Vector3(calibP1.x, 0, calibP1.z), yaw, quat };
             calibP1 = null;
             const restored = applyCalibFrameToRoom(activeCalibFrame);
             if (restored > 0) {
