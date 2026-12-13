@@ -1103,6 +1103,7 @@ async function resetLayout() {
     body: "{}",
   }).catch(() => {});
   setStatus("↺ Stanza e ancore ripristinate!", "#fde047");
+  setCatalogVisible(true);
 }
 
 function getYaw(obj) {
@@ -2584,7 +2585,7 @@ async function boot() {
 
   // Ripristina automaticamente gli oggetti 3D gia' posizionati in precedenza
   const saved = readSavedLayout();
-  if (saved.assets) {
+  if (saved.assets && Object.keys(saved.assets).length > 0) {
     for (const [id, pose] of Object.entries(saved.assets)) {
       if (id.startsWith("occluder_") || pose?.isOccluder) {
         spawnOccluder(id, pose);
@@ -2593,6 +2594,9 @@ async function boot() {
       const def = ASSET_CATALOG.find((a) => a.id === id);
       if (def) spawnAsset(def, pose);
     }
+    if (!saved.assets.orologio) setCatalogVisible(true);
+  } else {
+    setCatalogVisible(true);
   }
 }
 boot();
@@ -2674,6 +2678,7 @@ let boundResetRefSpace = null;
 let prevLeftYPressed = false;
 let lastLeftYPressMs = 0;
 let prevLeftXPressed = false;
+let prevLeftStickPressed = false;
 let calibP1 = null;
 let activeCalibFrame = null;
 
@@ -2918,6 +2923,7 @@ renderer.setAnimationLoop((time, frame) => {
     const refSpace = renderer.xr.getReferenceSpace();
     let yDown = false;
     let xDown = false;
+    let stickDown = false;
     let leftSrc = null;
     if (sess) {
       for (const src of sess.inputSources) {
@@ -2925,10 +2931,16 @@ renderer.setAnimationLoop((time, frame) => {
           leftSrc = src;
           if (src.gamepad.buttons[5]?.pressed) yDown = true;
           if (src.gamepad.buttons[4]?.pressed) xDown = true;
+          if (src.gamepad.buttons[3]?.pressed) stickDown = true;
           break;
         }
       }
     }
+    if (stickDown && !prevLeftStickPressed) {
+      setCatalogVisible(!catalogGroup.visible);
+      pulseHaptics(0.5, 60);
+    }
+    prevLeftStickPressed = stickDown;
     if (xDown && !prevLeftXPressed && leftSrc && frame && refSpace) {
       const space = leftSrc.targetRaySpace || leftSrc.gripSpace;
       const pose = space ? frame.getPose(space, refSpace) : null;
