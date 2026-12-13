@@ -19,9 +19,7 @@
   { "id": "statuetta_trio",  "label": "🛡️ Statuetta Trio", "file": "./assets/statuetta_trio.glb?v=3",             "size": 0.30 },
   { "id": "dance_3d",        "label": "💃 Ballo 3D",        "file": "./assets/dance_3d.glb?v=5",                   "size": 0.34 },
   { "id": "dance_meshy",     "label": "💃 Ballo 360° Meshy","file": "./assets/dance_meshy_3d.glb?v=1",             "size": 0.36 },
-  { "id": "cane_ceramica", "label": "🐶 Cane Occhi Vivi", "file": "./assets/cane_ceramica_trellis2.glb?v=3", "size": 0.30,
-    "gaze": { "y": 0.70, "z": 0.03, "gap": 0.11, "r": 0.032, "front": 1 } },
-  { "id": "cane_peluche", "label": "🧶 Cane Uncinetto", "file": "./assets/cane_peluche_trellis2.glb?v=1", "size": 0.30,
-    "gaze": { "y": 0.63, "z": 0.02, "gap": 0.08, "r": 0.022, "front": 1 } },
+  { "id": "cane_ceramica", "label": "🐶 Cane Ceramica",  "file": "./assets/cane_ceramica_trellis2.glb?v=3", "size": 0.30 },
+  { "id": "cane_peluche",  "label": "🧶 Cane Uncinetto", "file": "./assets/cane_peluche_trellis2.glb?v=1", "size": 0.30 },
   { "id": "albero_koala", "label": "🎄 Albero Koala", "file": "./assets/albero_koala_v3.glb?v=1", "size": 0.60 }
 ]
