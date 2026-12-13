@@ -1002,14 +1002,20 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
 
 function saveEntireRoom() {
   pulseHaptics(0.7, 100);
+  const { count } = writeAllObjectsToLayout(lastAnchorFrame);
   if (renderer.xr.isPresenting) {
-    // In WebXR AR creiamo/aggiorniamo la Persistent Anchor unica dentro handleAnchors(frame)
+    if (activeCalibFrame) {
+      flashSaveButton("✅ SALVATO!", "#16a34a", "#86efac", 3200);
+      pulseHaptics(0.85, 160);
+      setStatus(`✅ SALVATO (2 Punti)! (${count} ogg)`, "#4ade80");
+      return;
+    }
+    // In WebXR AR creiamo/aggiorniamo anche la Persistent Anchor dentro handleAnchors(frame)
     flashSaveButton("⏳ Salvo...", "#b45309", "#fcd34d", 4000);
-    setStatus("⏳ Salvataggio Ancora Quest 3...", "#fde047");
+    setStatus(`⏳ Salvati ${count} ogg • Aggancio Ancora...`, "#fde047");
     pendingSaveRoomInXR = true;
     return;
   }
-  const { count } = writeAllObjectsToLayout(null);
   flashSaveButton("✅ SALVATO!", "#16a34a", "#86efac", 2800);
   setStatus(`✅ Salvati ${count} oggetti in locale!`, "#86efac");
 }
