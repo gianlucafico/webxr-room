@@ -879,6 +879,13 @@ function realignSavedRoom(preferWalls = false) {
   appliedAnchorFrame = null;
   roomRelApplied = false;
   pulseHaptics(0.65, 90);
+  if (!preferWalls && activeCalibFrame) {
+    const restored = applyCalibFrameToRoom(activeCalibFrame);
+    if (restored > 0) {
+      setStatus(`📍 Riallineato ai 2 punti (${restored} ogg.)!`, "#4ade80");
+      return;
+    }
+  }
   if (!preferWalls && roomAnchor && lastAnchorFrame) {
     appliedAnchorFrame = { pos: lastAnchorFrame.pos.clone(), yaw: lastAnchorFrame.yaw, quat: lastAnchorFrame.quat.clone() };
     applyAllAnchorRelObjects(appliedAnchorFrame, false);
@@ -886,7 +893,7 @@ function realignSavedRoom(preferWalls = false) {
     return;
   }
   if (!applyRoomRelativeLayout(true)) {
-    setStatus("⏳ Attendo ancora o muri stanza...", "#fde047");
+    setStatus("⏳ Attendo ancora o muri stanza (o usa X+X)", "#fde047");
   }
 }
 
