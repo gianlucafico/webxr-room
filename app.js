@@ -1153,6 +1153,22 @@ function setCatalogVisible(visible) {
   catalogGroup.visible = visible;
 }
 
+function placeCatalogInFront() {
+  const xrCam = renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera;
+  xrCam.getWorldPosition(_tmpVecA);
+  xrCam.getWorldQuaternion(_tmpQuatA);
+  _tmpFwd.set(0, 0, -1).applyQuaternion(_tmpQuatA);
+  _tmpFwd.y = 0;
+  if (_tmpFwd.lengthSq() < 1e-6) _tmpFwd.set(0, 0, -1);
+  _tmpFwd.normalize();
+  catalogGroup.position.set(
+    _tmpVecA.x + _tmpFwd.x * 0.85,
+    Math.max(0.9, _tmpVecA.y - 0.12),
+    _tmpVecA.z + _tmpFwd.z * 0.85
+  );
+  catalogGroup.rotation.y = Math.atan2(-_tmpFwd.x, -_tmpFwd.z);
+}
+
 function buildCatalogPanel() {
   const numRows = Math.ceil(ASSET_CATALOG.length / 2);
   const extraY = Math.max(0, numRows - 5) * 0.064;
@@ -2427,6 +2443,9 @@ async function initXR() {
     restoredKeys.clear();
     pendingAnchorRestore = true;
     roomRelApplied = false;
+    if (catalogGroup.visible) {
+      setTimeout(() => { if (renderer.xr.isPresenting && catalogGroup.visible) placeCatalogInFront(); }, 350);
+    }
     setStatus("AR attivo • Aggancio stanza in corso...", "#7dd3fc");
   };
 }
@@ -2937,7 +2956,9 @@ renderer.setAnimationLoop((time, frame) => {
       }
     }
     if (stickDown && !prevLeftStickPressed) {
-      setCatalogVisible(!catalogGroup.visible);
+      const next = !catalogGroup.visible;
+      setCatalogVisible(next);
+      if (next) placeCatalogInFront();
       pulseHaptics(0.5, 60);
     }
     prevLeftStickPressed = stickDown;
