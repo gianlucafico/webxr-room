@@ -975,6 +975,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       pos: posArr,
       rotY: entry.group.rotation.y,
       scale: entry.scaleFactor,
+      ...(entry.dims ? { dims: [...entry.dims], isOccluder: true } : {}),
       ...(anchorRel ? { anchorRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
@@ -1102,6 +1103,8 @@ const gltfLoader = new GLTFLoader();
 let ASSET_CATALOG = [];
 const placedAssets = new Map(); // id -> { def, group, scaleFactor }
 let selectedAssetId = null;
+let occluderGuidesVisible = false;
+let occluderBtnGuidesMesh = null;
 
 const selectionBox = new THREE.BoxHelper(new THREE.Object3D(), 0x38bdf8);
 selectionBox.visible = false;
@@ -1133,10 +1136,10 @@ function buildCatalogPanel() {
   const extraY = Math.max(0, numRows - 5) * 0.064;
   // Pannello scuro traslucido con oggetti 3D + controlli spostamento/rotazione + Lucernario/Neve + barra stato 3D
   const panelBg = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 1.20 + extraY, 0.012),
+    new THREE.BoxGeometry(0.46, 1.34 + extraY, 0.012),
     new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.35, transparent: true, opacity: 0.88 })
   );
-  panelBg.position.set(0, -0.22 - extraY * 0.5, 0);
+  panelBg.position.set(0, -0.29 - extraY * 0.5, 0);
   catalogGroup.add(panelBg);
 
   // Titolo
@@ -1215,9 +1218,22 @@ function buildCatalogPanel() {
   catalogGroup.add(skyLockBtn);
   catalogGroup.add(makeActionButton("📐 Sposta Cielo", 0.105, -0.534 - extraY, 0.010, "selectSkylight", 0.195));
 
-  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.606 - extraY, 0.010, "saveRoom", 0.195, 0x15803d);
+  // Riga Maschere Invisibili (Depth Occluders per divani, tavoli, muri)
+  catalogGroup.add(makeActionButton("🧱 + Maschera", -0.105, -0.606 - extraY, 0.010, "addOccluder", 0.195));
+  occluderBtnGuidesMesh = makeActionButton("👁️ Guide: OFF", 0.105, -0.606 - extraY, 0.010, "toggleOccluderGuides", 0.195);
+  catalogGroup.add(occluderBtnGuidesMesh);
+
+  // Dimensioni Maschera selezionata: Larghezza (L), Altezza (A), Profondità (P)
+  catalogGroup.add(makeActionButton("L−", -0.175, -0.672 - extraY, 0.010, "occW-", 0.064));
+  catalogGroup.add(makeActionButton("L+", -0.105, -0.672 - extraY, 0.010, "occW+", 0.064));
+  catalogGroup.add(makeActionButton("A−", -0.035, -0.672 - extraY, 0.010, "occH-", 0.064));
+  catalogGroup.add(makeActionButton("A+",  0.035, -0.672 - extraY, 0.010, "occH+", 0.064));
+  catalogGroup.add(makeActionButton("P−",  0.105, -0.672 - extraY, 0.010, "occD-", 0.064));
+  catalogGroup.add(makeActionButton("P+",  0.175, -0.672 - extraY, 0.010, "occD+", 0.064));
+
+  saveRoomBtnMesh = makeActionButton("💾 Salva Stanza", -0.105, -0.744 - extraY, 0.010, "saveRoom", 0.195, 0x15803d);
   catalogGroup.add(saveRoomBtnMesh);
-  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.606 - extraY, 0.010, "resetPose", 0.195));
+  catalogGroup.add(makeActionButton("↺ Reset", 0.105, -0.744 - extraY, 0.010, "resetPose", 0.195));
 
   // Barra di stato 3D leggibile direttamente dentro il Quest 3!
   const stC = document.createElement("canvas");
@@ -1226,7 +1242,7 @@ function buildCatalogPanel() {
   const stTex = new THREE.CanvasTexture(stC);
   stTex.colorSpace = THREE.SRGBColorSpace;
   const stMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.43, 0.056), new THREE.MeshBasicMaterial({ map: stTex }));
-  stMesh.position.set(0, -0.682 - extraY, 0.009);
+  stMesh.position.set(0, -0.820 - extraY, 0.009);
   catalogGroup.add(stMesh);
 
   updatePanelStatus = (msg, color = "#cbd5e1") => {
@@ -1273,6 +1289,7 @@ function saveAssetPose(id) {
     pos: posArr,
     rotY: entry.group.rotation.y,
     scale: entry.scaleFactor,
+    ...(entry.dims ? { dims: [...entry.dims], isOccluder: true } : {}),
     ...(anchorRel ? { anchorRel } : {}),
     ...(roomRel ? { roomRel } : {}),
   };
@@ -1351,10 +1368,137 @@ function scaleSelectedAsset(factor) {
     return;
   }
   const entry = placedAssets.get(selectedAssetId);
+  if (entry.dims) {
+    entry.dims = entry.dims.map((v) => Math.max(0.08, Math.min(6.0, v * factor)));
+    updateOccluderBox(entry);
+    saveAssetPose(selectedAssetId);
+    setStatus(`🧱 Maschera: ${entry.dims.map((v) => v.toFixed(2)).join("×")}m`, "#86efac");
+    return;
+  }
   entry.scaleFactor = Math.max(0.25, Math.min(4.0, entry.scaleFactor * factor));
   entry.group.scale.setScalar(entry.baseScale * entry.scaleFactor);
   saveAssetPose(selectedAssetId);
   statusText.textContent = `Scala ${entry.def.label}: ${Math.round(entry.scaleFactor * 100)}%`;
+}
+
+// --- Maschere Invisibili (Depth Occluders per nascondere oggetti dietro divani/muri) ---
+const occluderDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true });
+const occluderGuideMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.28, depthWrite: false });
+const occluderEdgeMat = new THREE.LineBasicMaterial({ color: 0x4ade80 });
+
+function refreshOccluderGuides() {
+  for (const entry of placedAssets.values()) {
+    if (!entry.def.isOccluder) continue;
+    if (entry.guideMesh) entry.guideMesh.visible = occluderGuidesVisible;
+    if (entry.edgeMesh) entry.edgeMesh.visible = occluderGuidesVisible;
+    if (entry.hitMesh) entry.hitMesh.visible = occluderGuidesVisible;
+  }
+  if (occluderBtnGuidesMesh?.userData?.setStyle) {
+    occluderBtnGuidesMesh.userData.setStyle(
+      occluderGuidesVisible ? "👁️ Guide: ON" : "👁️ Guide: OFF",
+      occluderGuidesVisible ? "#15803d" : "#0f172a",
+      occluderGuidesVisible ? "#86efac" : "#38bdf8"
+    );
+  }
+}
+
+function updateOccluderBox(entry) {
+  const [w, h, d] = entry.dims;
+  if (entry.depthMesh) entry.depthMesh.scale.set(w, h, d);
+  if (entry.guideMesh) entry.guideMesh.scale.set(w, h, d);
+  if (entry.edgeMesh) entry.edgeMesh.scale.set(w, h, d);
+  if (entry.hitMesh) entry.hitMesh.scale.set(w, h, d);
+}
+
+function spawnOccluder(customId = null, savedPose = null) {
+  let id = customId;
+  if (!id) {
+    let n = 1;
+    while (placedAssets.has(`occluder_${n}`)) n++;
+    id = `occluder_${n}`;
+  }
+  if (placedAssets.has(id)) {
+    selectedAssetId = id;
+    return placedAssets.get(id);
+  }
+  const dims = (savedPose && Array.isArray(savedPose.dims) && savedPose.dims.length === 3)
+    ? savedPose.dims.map((v) => Math.max(0.08, Math.min(6.0, Number(v) || 1)))
+    : [1.2, 0.85, 0.75];
+
+  const wrapper = new THREE.Group();
+  const unitGeo = new THREE.BoxGeometry(1, 1, 1);
+
+  const depthMesh = new THREE.Mesh(unitGeo, occluderDepthMat);
+  depthMesh.renderOrder = -10;
+  wrapper.add(depthMesh);
+
+  const guideMesh = new THREE.Mesh(unitGeo, occluderGuideMat);
+  guideMesh.renderOrder = 5;
+  guideMesh.visible = occluderGuidesVisible;
+  wrapper.add(guideMesh);
+
+  const edgeMesh = new THREE.LineSegments(new THREE.EdgesGeometry(unitGeo), occluderEdgeMat);
+  edgeMesh.renderOrder = 6;
+  edgeMesh.visible = occluderGuidesVisible;
+  wrapper.add(edgeMesh);
+
+  const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
+  const hitMesh = new THREE.Mesh(unitGeo, hitMat);
+  hitMesh.userData = { action: "grabAsset", assetId: id };
+  hitMesh.visible = occluderGuidesVisible;
+  wrapper.add(hitMesh);
+  interactables.push(hitMesh);
+
+  if (savedPose && Array.isArray(savedPose.pos)) {
+    wrapper.position.fromArray(savedPose.pos);
+    wrapper.rotation.y = savedPose.rotY || 0;
+  } else {
+    wrapper.position.set(0, 0.85, -1.35);
+  }
+
+  scene.add(wrapper);
+  const label = `🧱 Maschera ${id.replace("occluder_", "")}`;
+  const entryObj = {
+    def: { id, label, isOccluder: true },
+    group: wrapper,
+    baseScale: 1,
+    scaleFactor: 1,
+    dims,
+    depthMesh,
+    guideMesh,
+    edgeMesh,
+    hitMesh,
+  };
+  updateOccluderBox(entryObj);
+  placedAssets.set(id, entryObj);
+  selectedAssetId = id;
+  if (!savedPose) {
+    occluderGuidesVisible = true;
+    refreshOccluderGuides();
+    saveAssetPose(id);
+    setStatus(`🧱 ${label} aggiunta! Allineala al divano poi premi Guide: OFF`, "#86efac");
+  }
+  return entryObj;
+}
+
+function resizeSelectedOccluder(axisIdx, delta) {
+  if (!selectedAssetId || !placedAssets.has(selectedAssetId)) {
+    setStatus("Seleziona prima una Maschera (con Guide: ON)", "#fde047");
+    return;
+  }
+  const entry = placedAssets.get(selectedAssetId);
+  if (!entry.dims) {
+    setStatus("L/A/P funziona solo sulle Maschere Invisibili", "#fde047");
+    return;
+  }
+  if (isLocked(`asset:${selectedAssetId}`)) {
+    setStatus("🔒 Maschera bloccata! Sblocca prima col lucchetto.", "#fca5a5");
+    return;
+  }
+  entry.dims[axisIdx] = Math.max(0.08, Math.min(6.0, +(entry.dims[axisIdx] + delta).toFixed(2)));
+  updateOccluderBox(entry);
+  saveAssetPose(selectedAssetId);
+  setStatus(`🧱 ${entry.def.label}: ${entry.dims.map((v) => v.toFixed(2)).join("×")}m`, "#86efac");
 }
 
 function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
@@ -1690,6 +1834,18 @@ function handleAction(hitObj, sourceController = null) {
       }
     }
   }
+  else if (action === "addOccluder") spawnOccluder();
+  else if (action === "toggleOccluderGuides") {
+    occluderGuidesVisible = !occluderGuidesVisible;
+    refreshOccluderGuides();
+    setStatus(occluderGuidesVisible ? "👁️ Guide Maschere VISIBILI (puoi spostarle)" : "🫥 Maschere INVISIBILI attive (nascondono ciò che sta dietro)", "#86efac");
+  }
+  else if (action === "occW-") resizeSelectedOccluder(0, -0.10);
+  else if (action === "occW+") resizeSelectedOccluder(0, 0.10);
+  else if (action === "occH-") resizeSelectedOccluder(1, -0.08);
+  else if (action === "occH+") resizeSelectedOccluder(1, 0.08);
+  else if (action === "occD-") resizeSelectedOccluder(2, -0.10);
+  else if (action === "occD+") resizeSelectedOccluder(2, 0.10);
   else if (action === "spawnAllAssets") spawnAllAssets();
   else if (action === "scaleUp") scaleSelectedAsset(1.18);
   else if (action === "scaleDown") scaleSelectedAsset(0.85);
@@ -2427,6 +2583,10 @@ async function boot() {
   const saved = readSavedLayout();
   if (saved.assets) {
     for (const [id, pose] of Object.entries(saved.assets)) {
+      if (id.startsWith("occluder_") || pose?.isOccluder) {
+        spawnOccluder(id, pose);
+        continue;
+      }
       const def = ASSET_CATALOG.find((a) => a.id === id);
       if (def) spawnAsset(def, pose);
     }
