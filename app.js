@@ -2635,16 +2635,28 @@ async function boot() {
       }
       if (preloadEl) preloadEl.textContent = `⏳ Caricamento scena (0/${total})...`;
 
+      const spawnWithTimeout = (def, pose, ms = 25000) => Promise.race([
+        spawnAsset(def, pose),
+        new Promise((res) => setTimeout(() => res(null), ms)),
+      ]);
+
       const loadWithRetry = async (def, pose) => {
-        let res = await spawnAsset(def, pose);
-        if (!res) res = await spawnAsset(def, pose);
+        let res = await spawnWithTimeout(def, pose);
+        if (!res) res = await spawnWithTimeout(def, pose);
         done++;
         if (res) okCount++;
         if (preloadEl) preloadEl.textContent = `⏳ Caricamento scena (${done}/${total})...`;
         if (arWasEnabled) arBtn.textContent = `⏳ Caricamento (${done}/${total})...`;
       };
 
-      await Promise.all(loadPromises.map(({ def, pose }) => loadWithRetry(def, pose)));
+      const queue = [...loadPromises];
+      const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+        while (queue.length > 0) {
+          const item = queue.shift();
+          if (item) await loadWithRetry(item.def, item.pose);
+        }
+      });
+      await Promise.all(workers);
       if (preloadEl) {
         if (okCount === total) {
           preloadEl.textContent = `✅ Tutti caricati (${okCount}/${total})! Premi Entra in Passthrough AR.`;
