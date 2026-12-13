@@ -54,7 +54,7 @@ const DEFAULT_BOOKS = [
   },
 ];
 
-let BOOKS = DEFAULT_BOOKS;
+let BOOKS = []; // Fotolibri disattivati
 
 // ============================================================================
 // 2. Generatore Texture Stampate ad Alta Nitidezza
@@ -2108,9 +2108,12 @@ function stopDrag2D(e) {
 renderer.domElement.addEventListener("pointerup", stopDrag2D, { capture: true });
 renderer.domElement.addEventListener("pointercancel", stopDrag2D, { capture: true });
 
-document.getElementById("btn-prev").onclick = () => triggerFlip(-1);
-document.getElementById("btn-next").onclick = () => triggerFlip(1);
-document.getElementById("btn-shelf").onclick = () => closeBook();
+const btnPrev = document.getElementById("btn-prev");
+if (btnPrev) btnPrev.onclick = () => triggerFlip(-1);
+const btnNext = document.getElementById("btn-next");
+if (btnNext) btnNext.onclick = () => triggerFlip(1);
+const btnShelf = document.getElementById("btn-shelf");
+if (btnShelf) btnShelf.onclick = () => closeBook();
 const btnKoala = document.getElementById("btn-koala");
 if (btnKoala) btnKoala.onclick = () => toggleKoalaHug();
 const btnSaveRoom = document.getElementById("btn-save-room");
@@ -2388,13 +2391,6 @@ function updateKoala(dt) {
 }
 
 async function boot() {
-  try {
-    const resp = await fetch("./books.json", { cache: "no-store" });
-    if (resp.ok) {
-      const custom = await resp.json();
-      if (Array.isArray(custom) && custom.length > 0) BOOKS = custom;
-    }
-  } catch (_) {}
   try {
     const respA = await fetch("./assets.json", { cache: "no-store" });
     if (respA.ok) {
