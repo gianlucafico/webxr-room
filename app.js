@@ -1904,15 +1904,70 @@ function handleAction(hitObj, sourceController = null) {
 }
 
 const controllerGrips = [];
-// Calibrato dal video reale sul Quest 3 (con orologio fisico sul polso sinistro):
-// In Left controllerGrip: -X = dorso mano/polso, +Y = verso gomito, +Z = giù lungo il manico
-const _wristColX = new THREE.Vector3(0, -0.88, -0.47).normalize(); // corona 3h / asse avambraccio: parallelo al cinturino Garmin reale!
-const _wristColZ = new THREE.Vector3(-1, 0, 0);                     // quadrante -> dorso del polso verso gli occhi
-const _wristColY = new THREE.Vector3().crossVectors(_wristColZ, _wristColX).normalize(); // 12h -> lato pollice
-const _wristRotMat = new THREE.Matrix4().makeBasis(_wristColX, _wristColY, _wristColZ);
-const _wristQuat = new THREE.Quaternion().setFromRotationMatrix(_wristRotMat);
-const _wristLocalPos = new THREE.Vector3(-0.052, 0.076, 0.078);
-let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
+// 10 preset di calibrazione polso sinistro (modalità debug temporanea: ogni click avanza POS 1..10 con cartello 3D!)
+function makeWristQuat(colXArr, rollDeg = 0) {
+  const cx = new THREE.Vector3(...colXArr).normalize();
+  const baseZ = new THREE.Vector3(-1, 0, 0);
+  // Proietta baseZ perpendicolare a cx, poi ruota di rollDeg attorno all'asse avambraccio cx
+  const cz = baseZ.clone().addScaledVector(cx, -baseZ.dot(cx)).normalize();
+  if (rollDeg) cz.applyAxisAngle(cx, THREE.MathUtils.degToRad(rollDeg)).normalize();
+  const cy = new THREE.Vector3().crossVectors(cz, cx).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(cx, cy, cz));
+}
+
+const WRIST_PRESETS = [
+  { name: "POSIZIONE 1",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],   0) },
+  { name: "POSIZIONE 2",  pos: new THREE.Vector3(-0.064, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],   0) },
+  { name: "POSIZIONE 3",  pos: new THREE.Vector3(-0.040, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],   0) },
+  { name: "POSIZIONE 4",  pos: new THREE.Vector3(-0.052, 0.058, 0.066), quat: makeWristQuat([0, -0.88, -0.47],   0) },
+  { name: "POSIZIONE 5",  pos: new THREE.Vector3(-0.052, 0.094, 0.088), quat: makeWristQuat([0, -0.88, -0.47],   0) },
+  { name: "POSIZIONE 6",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.96, -0.28],   0) },
+  { name: "POSIZIONE 7",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66],   0) },
+  { name: "POSIZIONE 8",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],  22) },
+  { name: "POSIZIONE 9",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47], -22) },
+  { name: "POSIZIONE 10", pos: new THREE.Vector3(-0.060, 0.088, 0.084), quat: makeWristQuat([0, -0.92, -0.39],  15) },
+];
+let wristPresetIdx = 0;
+let wristBadgeSprite = null;
+
+function showWristBadge(parentGrip, text, localPos) {
+  if (!wristBadgeSprite) {
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 128;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
+    wristBadgeSprite = new THREE.Sprite(mat);
+    wristBadgeSprite.scale.set(0.16, 0.04, 1);
+    wristBadgeSprite.renderOrder = 999;
+    wristBadgeSprite.userData = { canvas: c, tex };
+  }
+  const { canvas, tex } = wristBadgeSprite.userData;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
+  ctx.fillRect(6, 6, canvas.width - 12, canvas.height - 12);
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 8;
+  ctx.strokeRect(6, 6, canvas.width - 12, canvas.height - 12);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 54px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+  tex.needsUpdate = true;
+  if (parentGrip) {
+    parentGrip.add(wristBadgeSprite);
+    wristBadgeSprite.position.set(localPos.x - 0.065, localPos.y, localPos.z);
+    wristBadgeSprite.visible = true;
+  }
+}
+
+function hideWristBadge() {
+  if (wristBadgeSprite) wristBadgeSprite.visible = false;
+}
+
+let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale, preset }
 const _wTargetPos = new THREE.Vector3();
 const _wTargetQuat = new THREE.Quaternion();
 const _wGripQuat = new THREE.Quaternion();
@@ -1933,6 +1988,8 @@ function toggleWearWristWatch(assetId) {
       setStatus("⌚ Entra in AR con i controller per indossarlo al polso!", "#fde047");
       return;
     }
+    wristPresetIdx = 0;
+    const preset = WRIST_PRESETS[wristPresetIdx];
     entry.homePos = entry.group.position.clone();
     entry.homeRotY = entry.group.rotation.y;
     entry.homeScale = entry.group.scale.clone();
@@ -1947,12 +2004,24 @@ function toggleWearWristWatch(assetId) {
       startQuat: entry.group.quaternion.clone(),
       startScale: entry.group.scale.clone(),
       wristScale,
+      preset,
     };
-    entry.wornOnWrist = true; // impedisce a ancore/grab di interrompere il volo
+    entry.wornOnWrist = true;
     pulseHaptics(0.65, 90);
-    setStatus("⌚ Orologio Citizen in arrivo sul polso...", "#c4b5fd");
+    setStatus(`⌚ ${preset.name} in arrivo...`, "#c4b5fd");
+  } else if (wristPresetIdx + 1 < WRIST_PRESETS.length) {
+    // Passa alla posizione successiva (POSIZIONE 2 .. POSIZIONE 10) sul polso!
+    wristPresetIdx++;
+    const preset = WRIST_PRESETS[wristPresetIdx];
+    const leftGrip = getLeftGrip();
+    entry.group.position.copy(preset.pos);
+    entry.group.quaternion.copy(preset.quat);
+    showWristBadge(leftGrip, preset.name, preset.pos);
+    pulseHaptics(0.6, 70);
+    setStatus(`⌚ ${preset.name} / ${WRIST_PRESETS.length}`, "#c4b5fd");
   } else {
-    // Stacca dal polso mantenendo esattamente la posa mondiale corrente, poi vola dolcemente al suo posto!
+    // Dopo POSIZIONE 10 torna dolcemente al suo posto nella stanza!
+    hideWristBadge();
     const worldPos = new THREE.Vector3();
     const worldQuat = new THREE.Quaternion();
     const worldScale = new THREE.Vector3();
@@ -1972,6 +2041,7 @@ function toggleWearWristWatch(assetId) {
       startQuat: worldQuat,
       startScale: worldScale,
       wristScale: 1,
+      preset: null,
     };
     pulseHaptics(0.55, 70);
     setStatus("⌚ Orologio in ritorno al suo posto...", "#7dd3fc");
@@ -1989,10 +2059,11 @@ function updateWatchFlyAnim(dt) {
   const arcY = Math.sin(a.t * Math.PI) * 0.07;
 
   if (a.dir === "toWrist") {
+    const preset = a.preset;
     a.leftGrip.updateWorldMatrix(true, false);
-    _wTargetPos.copy(_wristLocalPos).applyMatrix4(a.leftGrip.matrixWorld);
+    _wTargetPos.copy(preset.pos).applyMatrix4(a.leftGrip.matrixWorld);
     a.leftGrip.getWorldQuaternion(_wGripQuat);
-    _wTargetQuat.copy(_wGripQuat).multiply(_wristQuat);
+    _wTargetQuat.copy(_wGripQuat).multiply(preset.quat);
     _wTargetScale.setScalar(a.wristScale);
 
     entry.group.position.lerpVectors(a.startPos, _wTargetPos, s);
@@ -2002,12 +2073,13 @@ function updateWatchFlyAnim(dt) {
 
     if (a.t >= 1) {
       a.leftGrip.add(entry.group);
-      entry.group.position.copy(_wristLocalPos);
-      entry.group.quaternion.copy(_wristQuat);
+      entry.group.position.copy(preset.pos);
+      entry.group.quaternion.copy(preset.quat);
       entry.group.scale.setScalar(a.wristScale);
+      showWristBadge(a.leftGrip, preset.name, preset.pos);
       watchFlyAnim = null;
       pulseHaptics(0.85, 130);
-      setStatus("⌚ Orologio Citizen indossato al polso sinistro!", "#c4b5fd");
+      setStatus(`⌚ ${preset.name} / ${WRIST_PRESETS.length} (riclicca per provare le altre)`, "#c4b5fd");
     }
   } else {
     _wTargetPos.copy(entry.homePos || a.startPos);
