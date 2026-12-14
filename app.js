@@ -5,7 +5,7 @@ import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
-import { createSkylightAndSnow } from "./skylight.js?v=3";
+import { createSkylightAndSnow } from "./skylight.js?v=4";
 import { createLenticularFrame } from "./lenticular.js?v=1";
 
 // ============================================================================
@@ -1415,7 +1415,174 @@ const occluderGuideMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transpar
 const occluderEdgeMat = new THREE.LineBasicMaterial({ color: 0x4ade80 });
 const snowZoneGuideMat = new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.30, depthWrite: false });
 const snowZoneEdgeMat = new THREE.LineBasicMaterial({ color: 0xc084fc });
+const snowZoneSnapEdgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
 const _snowZones = [];
+const _szZoneBox = new THREE.Box3();
+const _szAssetBox = new THREE.Box3();
+const _szA = new THREE.Vector3();
+const _szB = new THREE.Vector3();
+const _szC = new THREE.Vector3();
+const _szAB = new THREE.Vector3();
+const _szAC = new THREE.Vector3();
+const _szN = new THREE.Vector3();
+
+function bakeSnowZoneHeightmap(entry, overlappingAssets) {
+  const GRID = 36;
+  const heights = new Float32Array(GRID * GRID);
+  heights.fill(-1e6);
+
+  const pos = entry.group.position;
+  const rotY = entry.group.rotation.y;
+  const [w, hBox, d] = entry.dims;
+  const minY = pos.y - hBox * 0.5 - 0.04;
+  const maxY = pos.y + hBox * 0.5 + 0.04;
+  const cosR = Math.cos(-rotY);
+  const sinR = Math.sin(-rotY);
+  const invW = GRID / Math.max(w, 0.01);
+  const invD = GRID / Math.max(d, 0.01);
+  const halfW = w * 0.5;
+  const halfD = d * 0.5;
+
+  let validCells = 0;
+
+  const setCell = (gx, gz, yVal) => {
+    if (gx < 0 || gx >= GRID || gz < 0 || gz >= GRID) return;
+    const idx = gx + gz * GRID;
+    if (yVal > heights[idx]) {
+      if (heights[idx] <= -1e5) validCells++;
+      heights[idx] = yVal;
+    }
+  };
+
+  for (let a = 0; a < overlappingAssets.length; a++) {
+    const root = overlappingAssets[a];
+    root.updateWorldMatrix(true, true);
+    root.traverse((obj) => {
+      if (!obj.isMesh || !obj.visible) return;
+      if (obj.material && obj.material.colorWrite === false) return;
+      const geo = obj.geometry;
+      const posAttr = geo?.attributes?.position;
+      if (!posAttr) return;
+      const idxAttr = geo.index;
+      const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
+      const mw = obj.matrixWorld;
+
+      for (let t = 0; t < triCount; t++) {
+        const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+        const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+        _szA.fromBufferAttribute(posAttr, i0).applyMatrix4(mw);
+        _szB.fromBufferAttribute(posAttr, i1).applyMatrix4(mw);
+        _szC.fromBufferAttribute(posAttr, i2).applyMatrix4(mw);
+
+        const triMaxY = Math.max(_szA.y, _szB.y, _szC.y);
+        const triMinY = Math.min(_szA.y, _szB.y, _szC.y);
+        if (triMaxY < minY || triMinY > maxY) continue;
+
+        // Filtra solo superfici rivolte verso l'alto (testa, muso, dorso, zampe — no fianchi dritti!)
+        _szAB.subVectors(_szB, _szA);
+        _szAC.subVectors(_szC, _szA);
+        _szN.crossVectors(_szAB, _szAC);
+        const nLenSq = _szN.lengthSq();
+        if (_szN.y <= 0 || nLenSq < 1e-12 || (_szN.y * _szN.y) < 0.08 * nLenSq) continue;
+
+        // Proietta i 3 vertici nello spazio griglia [0..GRID] del box viola
+        const dax = _szA.x - pos.x, daz = _szA.z - pos.z;
+        const dbx = _szB.x - pos.x, dbz = _szB.z - pos.z;
+        const dcx = _szC.x - pos.x, dcz = _szC.z - pos.z;
+
+        const ax = (dax * cosR - daz * sinR + halfW) * invW;
+        const az = (dax * sinR + daz * cosR + halfD) * invD;
+        const bx = (dbx * cosR - dbz * sinR + halfW) * invW;
+        const bz = (dbx * sinR + dbz * cosR + halfD) * invD;
+        const cx = (dcx * cosR - dcz * sinR + halfW) * invW;
+        const cz = (dcx * sinR + dcz * cosR + halfD) * invD;
+
+        const minGX = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
+        const maxGX = Math.min(GRID - 1, Math.floor(Math.max(ax, bx, cx)));
+        const minGZ = Math.max(0, Math.floor(Math.min(az, bz, cz)));
+        const maxGZ = Math.min(GRID - 1, Math.floor(Math.max(az, bz, cz)));
+        if (minGX > maxGX || minGZ > maxGZ) continue;
+
+        if (maxGX - minGX <= 1 && maxGZ - minGZ <= 1) {
+          setCell(Math.floor(ax), Math.floor(az), _szA.y);
+          setCell(Math.floor(bx), Math.floor(bz), _szB.y);
+          setCell(Math.floor(cx), Math.floor(cz), _szC.y);
+          setCell(Math.floor((ax + bx + cx) / 3), Math.floor((az + bz + cz) / 3), (_szA.y + _szB.y + _szC.y) / 3);
+        } else {
+          const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+          if (Math.abs(denom) < 1e-6) continue;
+          const invDen = 1.0 / denom;
+          for (let gz = minGZ; gz <= maxGZ; gz++) {
+            const pz = gz + 0.5;
+            for (let gx = minGX; gx <= maxGX; gx++) {
+              const px = gx + 0.5;
+              const w0 = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) * invDen;
+              const w1 = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) * invDen;
+              const w2 = 1.0 - w0 - w1;
+              if (w0 >= -0.05 && w1 >= -0.05 && w2 >= -0.05) {
+                setCell(gx, gz, w0 * _szA.y + w1 * _szB.y + w2 * _szC.y);
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  return validCells > 0 ? { grid: GRID, heightMap: heights } : null;
+}
+
+function resolveSnowZone(entry) {
+  const pos = entry.group.position;
+  const rotY = entry.group.rotation.y;
+  const [w, h, d] = entry.dims;
+
+  // Bounding box mondo conservativo del box viola
+  const absC = Math.abs(Math.cos(rotY));
+  const absS = Math.abs(Math.sin(rotY));
+  const halfX = (absC * w + absS * d) * 0.5;
+  const halfZ = (absS * w + absC * d) * 0.5;
+  const halfY = h * 0.5;
+  _szZoneBox.min.set(pos.x - halfX, pos.y - halfY, pos.z - halfZ);
+  _szZoneBox.max.set(pos.x + halfX, pos.y + halfY, pos.z + halfZ);
+
+  let sig = `${pos.x.toFixed(2)},${pos.y.toFixed(2)},${pos.z.toFixed(2)},${rotY.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)},${d.toFixed(2)}`;
+  const overlapping = [];
+  for (const other of placedAssets.values()) {
+    if (other.def?.isOccluder || other.def?.isSnowZone || other.def?.wearableWrist) continue;
+    if (!other.group?.visible) continue;
+    const root = other.variantRoots?.[other.variantIndex || 0];
+    if (!root || !root.visible) continue;
+    const op = other.group.position;
+    if (Math.abs(op.x - pos.x) > halfX + 1.5 || Math.abs(op.z - pos.z) > halfZ + 1.5) continue;
+    _szAssetBox.setFromObject(root);
+    if (_szZoneBox.intersectsBox(_szAssetBox)) {
+      overlapping.push(root);
+      sig += `|${other.def.id}:${op.x.toFixed(2)},${op.y.toFixed(2)},${op.z.toFixed(2)},${other.group.rotation.y.toFixed(2)},${other.scaleFactor.toFixed(2)},${other.variantIndex || 0}`;
+    }
+  }
+
+  if (entry.snowCache && entry.snowCache.sig === sig) {
+    return entry.snowCache.zone;
+  }
+  // Mentre stai trascinando col controller, riusa la cache temporanea per evitare micro-calcoli durante il drag
+  if (grabState && entry.snowCache) {
+    return entry.snowCache.zone;
+  }
+
+  const baked = overlapping.length > 0 ? bakeSnowZoneHeightmap(entry, overlapping) : null;
+  if (entry.edgeMesh) {
+    entry.edgeMesh.material = baked ? snowZoneSnapEdgeMat : snowZoneEdgeMat;
+  }
+  const zone = baked
+    ? { pos, rotY, dims: entry.dims, grid: baked.grid, heightMap: baked.heightMap }
+    : { pos, rotY, dims: entry.dims, heightMap: null };
+
+  entry.snowCache = { sig, zone };
+  return zone;
+}
 
 function refreshOccluderGuides() {
   for (const entry of placedAssets.values()) {
@@ -3246,7 +3413,7 @@ renderer.setAnimationLoop((time, frame) => {
     for (const e of placedAssets.values()) {
       if (e.gaze) e.gaze.update(renderer, camera, gt);
       if (e.lenticular) e.lenticular.update(dt);
-      if (e.def?.isSnowZone) _snowZones.push({ pos: e.group.position, rotY: e.group.rotation.y, dims: e.dims });
+      if (e.def?.isSnowZone) _snowZones.push(resolveSnowZone(e));
     }
   }
   skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"), _snowZones);

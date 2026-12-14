@@ -385,7 +385,7 @@ export function createSkylightAndSnow(scene) {
   let accumCursor = 0;
   const cellCounts = new Map(); // Griglia spaziale 10cm per far crescere lo spessore dell'accumulo!
 
-  function depositSnow(x, y, z, flakeSize) {
+  function depositSnow(x, y, z, flakeSize, sizeScale = 1.0) {
     // Trova il prossimo slot nel ring buffer (quando pieno, ricicla dolcemente il più vecchio!)
     const idx = accumCursor;
     accumCursor = (accumCursor + 1) % ACCUM_COUNT;
@@ -402,8 +402,8 @@ export function createSkylightAndSnow(scene) {
     cellCounts.set(ck, cnt);
 
     // Man mano che più fiocchi cadono nello stesso punto, il manto cresce leggermente in spessore e ampiezza!
-    const stackH = Math.min(0.022, (cnt - 1) * 0.0018);
-    const radius = (0.024 + flakeSize * 1.45 + Math.min(0.022, cnt * 0.0022)) * (0.85 + Math.random() * 0.35);
+    const stackH = Math.min(0.022 * sizeScale, (cnt - 1) * 0.0018 * sizeScale);
+    const radius = (0.024 + flakeSize * 1.45 + Math.min(0.022, cnt * 0.0022)) * (0.85 + Math.random() * 0.35) * sizeScale;
 
     _dummy.position.set(x, y + 0.002 + stackH + (idx % 7) * 0.00018, z);
     _dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
@@ -574,24 +574,53 @@ export function createSkylightAndSnow(scene) {
         alphas[i] = fadeIn * 0.94 * Math.max(0.25, openProgress);
       }
 
-      // Controlla atterraggio sulle superfici viola "Posa Neve" (divani, tavoli, mensole custom)
+      // Controlla atterraggio sulle superfici viola "Posa Neve"
+      // (Se il box ingloba un oggetto 3D usa la sua heightmap reale, altrimenti il tetto piatto!)
       let landed = false;
       let landY = fy;
+      let landScale = 1.0;
       if (fy < skyY - 0.15 && snowZones && snowZones.length) {
         for (let s = 0; s < snowZones.length; s++) {
           const sz = snowZones[s];
-          const topY = sz.pos.y + sz.dims[1] * 0.5;
-          if (prevY >= topY - 0.035 && fy <= topY) {
+          const w = sz.dims[0];
+          const hBox = sz.dims[1];
+          const d = sz.dims[2];
+          if (sz.heightMap) {
+            const minY = sz.pos.y - hBox * 0.5;
+            const maxY = sz.pos.y + hBox * 0.5;
+            if (prevY < minY - 0.04 || fy > maxY + 0.04) continue;
             const dx = fx - sz.pos.x;
             const dz = fz - sz.pos.z;
             const c = Math.cos(-sz.rotY);
             const sn = Math.sin(-sz.rotY);
             const lx = dx * c - dz * sn;
             const lz = dx * sn + dz * c;
-            if (Math.abs(lx) <= sz.dims[0] * 0.5 && Math.abs(lz) <= sz.dims[2] * 0.5) {
-              landY = topY;
-              landed = true;
-              break;
+            if (Math.abs(lx) <= w * 0.5 && Math.abs(lz) <= d * 0.5) {
+              const g = sz.grid;
+              const gx = Math.min(g - 1, Math.max(0, Math.floor((lx / w + 0.5) * g)));
+              const gz = Math.min(g - 1, Math.max(0, Math.floor((lz / d + 0.5) * g)));
+              const surfaceY = sz.heightMap[gx + gz * g];
+              if (surfaceY > -1e5 && prevY >= surfaceY - 0.04 && fy <= surfaceY) {
+                landY = surfaceY;
+                landScale = 0.52;
+                landed = true;
+                break;
+              }
+            }
+          } else {
+            const topY = sz.pos.y + hBox * 0.5;
+            if (prevY >= topY - 0.035 && fy <= topY) {
+              const dx = fx - sz.pos.x;
+              const dz = fz - sz.pos.z;
+              const c = Math.cos(-sz.rotY);
+              const sn = Math.sin(-sz.rotY);
+              const lx = dx * c - dz * sn;
+              const lz = dx * sn + dz * c;
+              if (Math.abs(lx) <= w * 0.5 && Math.abs(lz) <= d * 0.5) {
+                landY = topY;
+                landed = true;
+                break;
+              }
             }
           }
         }
@@ -628,7 +657,7 @@ export function createSkylightAndSnow(scene) {
 
       if (landed) {
         // Deposita la neve nel manto accumulato e fai ripartire il fiocco dal cielo!
-        depositSnow(fx, landY, fz, f.baseSize);
+        depositSnow(fx, landY, fz, f.baseSize, landScale);
         if (spawnAllowed) {
           spawnFlake(i, false);
           anyAlive = true;
