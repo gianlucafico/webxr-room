@@ -6,6 +6,7 @@ import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFa
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=1";
+import { createLenticularFrame } from "./lenticular.js?v=1";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -1535,85 +1536,93 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
   }
   statusText.textContent = `Caricamento ${assetDef.label}...`;
   return new Promise((resolve) => {
+    const finalizeRoot = (root, lenticularObj = null) => {
+      const box = new THREE.Box3().setFromObject(root);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const baseScale = (assetDef.size || 0.45) / maxDim;
+
+      // Centra il modello sul proprio pivot
+      root.position.sub(center);
+
+      const wrapper = new THREE.Group();
+      wrapper.add(root);
+      const scaleFactor = savedPose && savedPose.scale ? savedPose.scale : 1.0;
+      wrapper.scale.setScalar(baseScale * scaleFactor);
+
+      if (savedPose && Array.isArray(savedPose.pos)) {
+        wrapper.position.fromArray(savedPose.pos);
+        wrapper.rotation.y = savedPose.rotY || 0;
+      } else {
+        // Disponi ad arco comodo davanti all'utente se nuovi
+        const angle = ((indexOffset % 5) - 2) * 0.32;
+        const rowY = indexOffset >= 5 ? 1.52 : 1.15;
+        wrapper.position.set(Math.sin(angle) * 0.95, rowY, -0.85 - Math.cos(angle) * 0.25);
+        wrapper.rotation.y = -angle;
+      }
+
+      // Box invisibile da 12 triangoli per il raycaster (invece di testare 100k-320k triangoli a ogni frame!)
+      const minHit = 0.04 / Math.max(baseScale, 0.001);
+      const hitGeo = new THREE.BoxGeometry(
+        Math.max(size.x, minHit),
+        Math.max(size.y, minHit),
+        Math.max(size.z, minHit)
+      );
+      const hitMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+      });
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.userData = { action: "grabAsset", assetId: assetDef.id };
+      wrapper.add(hitMesh);
+      interactables.push(hitMesh);
+
+      scene.add(wrapper);
+      let gaze = null;
+      if (assetDef.gaze) {
+        // box nello spazio locale del wrapper (root centrato sul proprio pivot)
+        const gbox = new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center));
+        gaze = createGaze(wrapper, gbox, assetDef.gaze);
+      }
+      const entryObj = {
+        gaze,
+        lenticular: lenticularObj,
+        def: assetDef,
+        group: wrapper,
+        baseScale,
+        scaleFactor,
+        variantRoots: [root],
+        variantLoading: [false],
+        variantPromises: [null],
+        variantIndex: 0,
+        swapAnim: null,
+      };
+      placedAssets.set(assetDef.id, entryObj);
+
+      // Precarica silenziosamente tutte le varianti magiche (Quadro Albero, Cornice Oro, ...)
+      const variantUrls = getAssetVariantUrls(assetDef);
+      for (let v = 1; v <= variantUrls.length; v++) {
+        preloadAssetVariant(entryObj, v);
+      }
+
+      selectedAssetId = assetDef.id;
+      if (!savedPose) saveAssetPose(assetDef.id);
+      statusText.textContent = `${assetDef.label} pronto! Afferralo per posizionarlo nella stanza.`;
+      resolve(entryObj);
+    };
+
+    if (assetDef.lenticular) {
+      const lenticularObj = createLenticularFrame(assetDef.lenticular);
+      finalizeRoot(lenticularObj.root, lenticularObj);
+      return;
+    }
+
     gltfLoader.load(
       assetDef.file,
-      (gltf) => {
-        const root = gltf.scene;
-        const box = new THREE.Box3().setFromObject(root);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-        const baseScale = (assetDef.size || 0.45) / maxDim;
-
-        // Centra il modello sul proprio pivot
-        root.position.sub(center);
-
-        const wrapper = new THREE.Group();
-        wrapper.add(root);
-        const scaleFactor = savedPose && savedPose.scale ? savedPose.scale : 1.0;
-        wrapper.scale.setScalar(baseScale * scaleFactor);
-
-        if (savedPose && Array.isArray(savedPose.pos)) {
-          wrapper.position.fromArray(savedPose.pos);
-          wrapper.rotation.y = savedPose.rotY || 0;
-        } else {
-          // Disponi ad arco comodo davanti all'utente se nuovi
-          const angle = ((indexOffset % 5) - 2) * 0.32;
-          const rowY = indexOffset >= 5 ? 1.52 : 1.15;
-          wrapper.position.set(Math.sin(angle) * 0.95, rowY, -0.85 - Math.cos(angle) * 0.25);
-          wrapper.rotation.y = -angle;
-        }
-
-        // Box invisibile da 12 triangoli per il raycaster (invece di testare 100k-320k triangoli a ogni frame!)
-        const minHit = 0.04 / Math.max(baseScale, 0.001);
-        const hitGeo = new THREE.BoxGeometry(
-          Math.max(size.x, minHit),
-          Math.max(size.y, minHit),
-          Math.max(size.z, minHit)
-        );
-        const hitMat = new THREE.MeshBasicMaterial({
-          transparent: true,
-          opacity: 0,
-          depthWrite: false,
-          colorWrite: false,
-        });
-        const hitMesh = new THREE.Mesh(hitGeo, hitMat);
-        hitMesh.userData = { action: "grabAsset", assetId: assetDef.id };
-        wrapper.add(hitMesh);
-        interactables.push(hitMesh);
-
-        scene.add(wrapper);
-        let gaze = null;
-        if (assetDef.gaze) {
-          // box nello spazio locale del wrapper (root centrato sul proprio pivot)
-          const gbox = new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center));
-          gaze = createGaze(wrapper, gbox, assetDef.gaze);
-        }
-        const entryObj = {
-          gaze,
-          def: assetDef,
-          group: wrapper,
-          baseScale,
-          scaleFactor,
-          variantRoots: [root],
-          variantLoading: [false],
-          variantPromises: [null],
-          variantIndex: 0,
-          swapAnim: null,
-        };
-        placedAssets.set(assetDef.id, entryObj);
-
-        // Precarica silenziosamente tutte le varianti magiche (Quadro Albero, Cornice Oro, ...)
-        const variantUrls = getAssetVariantUrls(assetDef);
-        for (let v = 1; v <= variantUrls.length; v++) {
-          preloadAssetVariant(entryObj, v);
-        }
-
-        selectedAssetId = assetDef.id;
-        if (!savedPose) saveAssetPose(assetDef.id);
-        statusText.textContent = `${assetDef.label} pronto! Afferralo per posizionarlo nella stanza.`;
-        resolve(entryObj);
-      },
+      (gltf) => finalizeRoot(gltf.scene),
       undefined,
       (err) => {
         console.error("GLB load error", assetDef.file, err);
@@ -3214,7 +3223,7 @@ renderer.setAnimationLoop((time, frame) => {
   updateKoala(dt);
   updateWatchFlyAnim(dt);
   updateAssetSwaps(dt);
-  { const gt = performance.now() / 1000; for (const e of placedAssets.values()) if (e.gaze) e.gaze.update(renderer, camera, gt); }
+  { const gt = performance.now() / 1000; for (const e of placedAssets.values()) { if (e.gaze) e.gaze.update(renderer, camera, gt); if (e.lenticular) e.lenticular.update(dt); } }
   skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
 
   if (renderer.xr.isPresenting) {
