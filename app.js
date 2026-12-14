@@ -1838,8 +1838,8 @@ function handleAction(hitObj, sourceController = null) {
     }
     selectedAssetId = assetId;
     const entry = placedAssets.get(assetId);
-    // Se è un orologio da polso indossabile: a menu chiuso (o se bloccato 🔒) il click lo mette/toglie dal polso sinistro!
-    if (entry?.def?.wearableWrist && (!catalogGroup.visible || isLocked(`asset:${assetId}`) || entry.wornOnWrist)) {
+    // Se è un orologio da polso indossabile: il click (Trigger) lo mette/toglie SEMPRE dal polso sinistro (per spostarlo usa il tasto Grip!)
+    if (entry?.def?.wearableWrist) {
       toggleWearWristWatch(assetId);
       return;
     }
@@ -2169,7 +2169,7 @@ function updateHandGestures(dt) {
     for (const target of activeTargets) {
       const act = target.userData?.action;
       // Permette il tap col dito sui quadri magici (altFile/altFiles) e sull'orologio-interruttore, ignorando gli altri oggetti
-      if (act === "grabAsset" && target.userData.assetId !== "orologio" && !hasAssetVariants(placedAssets.get(target.userData.assetId)?.def)) continue;
+      if (act === "grabAsset" && target.userData.assetId !== "orologio" && !hasAssetVariants(placedAssets.get(target.userData.assetId)?.def) && !placedAssets.get(target.userData.assetId)?.def?.wearableWrist) continue;
       box.setFromObject(target).expandByScalar(0.022);
       if (box.containsPoint(pos)) {
         handleAction(target);
