@@ -988,13 +988,14 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   }
   const oldAssets = readSavedLayout().assets || {};
   for (const [id, entry] of placedAssets.entries()) {
-    const posArr = entry.group.position.toArray();
-    const anchorRel = toAnchorRel(posArr, entry.group.rotation.y, aFrame);
-    const calibRel = activeCalibFrame ? toAnchorRel(posArr, entry.group.rotation.y, activeCalibFrame) : (oldAssets[id]?.calibRel || null);
-    const roomRel = toRoomRel(posArr, entry.group.rotation.y);
+    const posArr = (entry.wornOnWrist && entry.homePos) ? entry.homePos.toArray() : entry.group.position.toArray();
+    const rotY = (entry.wornOnWrist && entry.homePos) ? entry.homeRotY : entry.group.rotation.y;
+    const anchorRel = toAnchorRel(posArr, rotY, aFrame);
+    const calibRel = activeCalibFrame ? toAnchorRel(posArr, rotY, activeCalibFrame) : (oldAssets[id]?.calibRel || null);
+    const roomRel = toRoomRel(posArr, rotY);
     data.assets[id] = {
       pos: posArr,
-      rotY: entry.group.rotation.y,
+      rotY,
       scale: entry.scaleFactor,
       ...(entry.dims ? { dims: [...entry.dims], isOccluder: true } : {}),
       ...(anchorRel ? { anchorRel } : {}),
@@ -1837,6 +1838,11 @@ function handleAction(hitObj, sourceController = null) {
     }
     selectedAssetId = assetId;
     const entry = placedAssets.get(assetId);
+    // Se è un orologio da polso indossabile: a menu chiuso (o se bloccato 🔒) il click lo mette/toglie dal polso sinistro!
+    if (entry?.def?.wearableWrist && (!catalogGroup.visible || isLocked(`asset:${assetId}`) || entry.wornOnWrist)) {
+      toggleWearWristWatch(assetId);
+      return;
+    }
     // Se il quadro ha varianti magiche (altFile/altFiles), il click/trigger lo trasforma anche se bloccato!
     if (hasAssetVariants(entry?.def)) {
       toggleAssetVariant(assetId);
@@ -1897,6 +1903,46 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "rotRight") moveSelected(0, 0, 0, -Math.PI / 12);
 }
 
+const controllerGrips = [];
+const _wristRotMat = new THREE.Matrix4().makeBasis(
+  new THREE.Vector3(0, 0, -1), // +X (corona 3h) -> verso le dita (-Z del grip sinistro)
+  new THREE.Vector3(-1, 0, 0), // +Y (12h)       -> lato esterno del polso (-X)
+  new THREE.Vector3(0, 1, 0)   // +Z (quadrante) -> dorso del polso verso gli occhi (+Y)
+);
+const _wristQuat = new THREE.Quaternion().setFromRotationMatrix(_wristRotMat);
+
+function toggleWearWristWatch(assetId) {
+  const entry = placedAssets.get(assetId);
+  if (!entry) return;
+  if (!entry.wornOnWrist) {
+    const leftGrip = controllerGrips.find((g) => g.userData.handedness === "left") || controllerGrips[0];
+    if (!leftGrip) {
+      setStatus("⌚ Entra in AR con i controller per indossarlo al polso!", "#fde047");
+      return;
+    }
+    entry.homePos = entry.group.position.clone();
+    entry.homeRotY = entry.group.rotation.y;
+    entry.homeScale = entry.group.scale.clone();
+    leftGrip.add(entry.group);
+    // 11.5 cm dietro il palmo lungo il polso sinistro, a misura reale da polso (~7.2 cm diametro esterno)
+    entry.group.position.set(0.0, -0.012, 0.115);
+    entry.group.quaternion.copy(_wristQuat);
+    const wristScale = (0.072 / (entry.def.size || 0.085)) * entry.baseScale;
+    entry.group.scale.setScalar(wristScale);
+    entry.wornOnWrist = true;
+    pulseHaptics(0.85, 130);
+    setStatus("⌚ Orologio Citizen indossato al polso sinistro!", "#c4b5fd");
+  } else {
+    scene.add(entry.group);
+    if (entry.homePos) entry.group.position.copy(entry.homePos);
+    entry.group.rotation.set(0, entry.homeRotY || 0, 0);
+    if (entry.homeScale) entry.group.scale.copy(entry.homeScale);
+    entry.wornOnWrist = false;
+    pulseHaptics(0.55, 70);
+    setStatus("⌚ Orologio riposto nella stanza!", "#7dd3fc");
+  }
+}
+
 for (let i = 0; i < 2; i++) {
   const controller = renderer.xr.getController(i);
   const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -2.5)]);
@@ -1907,6 +1953,10 @@ for (let i = 0; i < 2; i++) {
   const grip = renderer.xr.getControllerGrip(i);
   grip.add(controllerModelFactory.createControllerModel(grip));
   scene.add(grip);
+  controllerGrips.push(grip);
+  controller.addEventListener("connected", (e) => {
+    grip.userData.handedness = e.data?.handedness || "";
+  });
 
   controller.addEventListener("selectstart", () => {
     tempMatrix.identity().extractRotation(controller.matrixWorld);
@@ -1930,7 +1980,8 @@ for (let i = 0; i < 2; i++) {
     if (hitAct === "grabReader" || hitAct === "nextPage" || hitAct === "prevPage" || hitAct === "closeBook" || hitAct === "tiltReaderUp" || hitAct === "tiltReaderDown") {
       startGrab("reader", controller);
     } else if (hitAct === "grabAsset") {
-      startGrab(`asset:${hits[0].object.userData.assetId}`, controller);
+      const aid = hits[0].object.userData.assetId;
+      if (!placedAssets.get(aid)?.wornOnWrist) startGrab(`asset:${aid}`, controller);
     } else if (hitAct === "grabSkylight") {
       selectedAssetId = "__skylight__";
       startGrab("skylight", controller);
@@ -2721,6 +2772,7 @@ function applyAllAnchorRelObjects(aFrame, onlyUnrestored = false) {
     // Non sovrascrivere mentre l'utente sta afferrando/spostando l'oggetto o mentre il koala è in abbraccio/rientro!
     if ((grabState && grabState.key === key) || (handGrab && handGrab.key === key)) return;
     if (key === "koala" && koalaHugMode !== "none") return;
+    if (key.startsWith("asset:") && placedAssets.get(key.slice(6))?.wornOnWrist) return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromAnchorRel(entryData.anchorRel, aFrame);
@@ -2770,6 +2822,7 @@ function applyCalibFrameToRoom(cFrame) {
   let count = 0;
   const applyOne = (key, entryData) => {
     if (!entryData || !entryData.calibRel) return;
+    if (key.startsWith("asset:") && placedAssets.get(key.slice(6))?.wornOnWrist) return;
     const grp = getGroupByKey(key);
     if (!grp) return;
     const world = fromAnchorRel(entryData.calibRel, cFrame);
