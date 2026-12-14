@@ -1906,12 +1906,12 @@ function handleAction(hitObj, sourceController = null) {
 const controllerGrips = [];
 // Calibrato dal video reale sul Quest 3 (con orologio fisico sul polso sinistro):
 // In Left controllerGrip: -X = dorso mano/polso, +Y = verso gomito, +Z = giù lungo il manico
-const _wristColX = new THREE.Vector3(0, -0.76, -0.65).normalize(); // corona 3h / asse foro bracciale -> verso le dita
+const _wristColX = new THREE.Vector3(0, -0.52, -0.85).normalize(); // corona 3h / asse foro bracciale -> inclinato ~18° verso destra/dita
 const _wristColZ = new THREE.Vector3(-1, 0, 0);                     // quadrante -> dorso del polso verso gli occhi
 const _wristColY = new THREE.Vector3().crossVectors(_wristColZ, _wristColX).normalize(); // 12h -> lato pollice
 const _wristRotMat = new THREE.Matrix4().makeBasis(_wristColX, _wristColY, _wristColZ);
 const _wristQuat = new THREE.Quaternion().setFromRotationMatrix(_wristRotMat);
-const _wristLocalPos = new THREE.Vector3(-0.015, 0.075, 0.065);
+const _wristLocalPos = new THREE.Vector3(-0.022, 0.068, 0.082);
 let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
 const _wTargetPos = new THREE.Vector3();
 const _wTargetQuat = new THREE.Quaternion();
