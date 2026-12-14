@@ -1904,18 +1904,31 @@ function handleAction(hitObj, sourceController = null) {
 }
 
 const controllerGrips = [];
-const _wristRotMat = new THREE.Matrix4().makeBasis(
-  new THREE.Vector3(0, 0, -1), // +X (corona 3h) -> verso le dita (-Z del grip sinistro)
-  new THREE.Vector3(-1, 0, 0), // +Y (12h)       -> lato esterno del polso (-X)
-  new THREE.Vector3(0, 1, 0)   // +Z (quadrante) -> dorso del polso verso gli occhi (+Y)
-);
+// Calibrato dal video reale sul Quest 3 (con orologio fisico sul polso sinistro):
+// In Left controllerGrip: -X = dorso mano/polso, +Y = verso gomito, +Z = giù lungo il manico
+const _wristColX = new THREE.Vector3(0, -0.76, -0.65).normalize(); // corona 3h / asse foro bracciale -> verso le dita
+const _wristColZ = new THREE.Vector3(-1, 0, 0);                     // quadrante -> dorso del polso verso gli occhi
+const _wristColY = new THREE.Vector3().crossVectors(_wristColZ, _wristColX).normalize(); // 12h -> lato pollice
+const _wristRotMat = new THREE.Matrix4().makeBasis(_wristColX, _wristColY, _wristColZ);
 const _wristQuat = new THREE.Quaternion().setFromRotationMatrix(_wristRotMat);
+const _wristLocalPos = new THREE.Vector3(-0.015, 0.075, 0.065);
+let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
+const _wTargetPos = new THREE.Vector3();
+const _wTargetQuat = new THREE.Quaternion();
+const _wGripQuat = new THREE.Quaternion();
+const _wTargetScale = new THREE.Vector3();
+
+function getLeftGrip() {
+  return controllerGrips.find((g) => g.userData.handedness === "left") || controllerGrips[0] || null;
+}
 
 function toggleWearWristWatch(assetId) {
   const entry = placedAssets.get(assetId);
   if (!entry) return;
+  if (watchFlyAnim && watchFlyAnim.assetId === assetId) return; // già in volo
+
   if (!entry.wornOnWrist) {
-    const leftGrip = controllerGrips.find((g) => g.userData.handedness === "left") || controllerGrips[0];
+    const leftGrip = getLeftGrip();
     if (!leftGrip) {
       setStatus("⌚ Entra in AR con i controller per indossarlo al polso!", "#fde047");
       return;
@@ -1923,23 +1936,98 @@ function toggleWearWristWatch(assetId) {
     entry.homePos = entry.group.position.clone();
     entry.homeRotY = entry.group.rotation.y;
     entry.homeScale = entry.group.scale.clone();
-    leftGrip.add(entry.group);
-    // 11.5 cm dietro il palmo lungo il polso sinistro, a misura reale da polso (~7.2 cm diametro esterno)
-    entry.group.position.set(0.0, -0.012, 0.115);
-    entry.group.quaternion.copy(_wristQuat);
-    const wristScale = (0.072 / (entry.def.size || 0.085)) * entry.baseScale;
-    entry.group.scale.setScalar(wristScale);
-    entry.wornOnWrist = true;
-    pulseHaptics(0.85, 130);
-    setStatus("⌚ Orologio Citizen indossato al polso sinistro!", "#c4b5fd");
+    const wristScale = (0.064 / (entry.def.size || 0.085)) * entry.baseScale;
+    watchFlyAnim = {
+      assetId,
+      dir: "toWrist",
+      t: 0,
+      duration: 1.05,
+      leftGrip,
+      startPos: entry.group.position.clone(),
+      startQuat: entry.group.quaternion.clone(),
+      startScale: entry.group.scale.clone(),
+      wristScale,
+    };
+    entry.wornOnWrist = true; // impedisce a ancore/grab di interrompere il volo
+    pulseHaptics(0.65, 90);
+    setStatus("⌚ Orologio Citizen in arrivo sul polso...", "#c4b5fd");
   } else {
+    // Stacca dal polso mantenendo esattamente la posa mondiale corrente, poi vola dolcemente al suo posto!
+    const worldPos = new THREE.Vector3();
+    const worldQuat = new THREE.Quaternion();
+    const worldScale = new THREE.Vector3();
+    entry.group.updateWorldMatrix(true, false);
+    entry.group.matrixWorld.decompose(worldPos, worldQuat, worldScale);
     scene.add(entry.group);
-    if (entry.homePos) entry.group.position.copy(entry.homePos);
-    entry.group.rotation.set(0, entry.homeRotY || 0, 0);
-    if (entry.homeScale) entry.group.scale.copy(entry.homeScale);
-    entry.wornOnWrist = false;
+    entry.group.position.copy(worldPos);
+    entry.group.quaternion.copy(worldQuat);
+    entry.group.scale.copy(worldScale);
+    watchFlyAnim = {
+      assetId,
+      dir: "toHome",
+      t: 0,
+      duration: 1.05,
+      leftGrip: null,
+      startPos: worldPos,
+      startQuat: worldQuat,
+      startScale: worldScale,
+      wristScale: 1,
+    };
     pulseHaptics(0.55, 70);
-    setStatus("⌚ Orologio riposto nella stanza!", "#7dd3fc");
+    setStatus("⌚ Orologio in ritorno al suo posto...", "#7dd3fc");
+  }
+}
+
+function updateWatchFlyAnim(dt) {
+  if (!watchFlyAnim) return;
+  const a = watchFlyAnim;
+  const entry = placedAssets.get(a.assetId);
+  if (!entry) { watchFlyAnim = null; return; }
+
+  a.t = Math.min(1, a.t + Math.min(dt, 0.05) / a.duration);
+  const s = a.t * a.t * (3 - 2 * a.t); // smoothstep come il Koala
+  const arcY = Math.sin(a.t * Math.PI) * 0.07;
+
+  if (a.dir === "toWrist") {
+    a.leftGrip.updateWorldMatrix(true, false);
+    _wTargetPos.copy(_wristLocalPos).applyMatrix4(a.leftGrip.matrixWorld);
+    a.leftGrip.getWorldQuaternion(_wGripQuat);
+    _wTargetQuat.copy(_wGripQuat).multiply(_wristQuat);
+    _wTargetScale.setScalar(a.wristScale);
+
+    entry.group.position.lerpVectors(a.startPos, _wTargetPos, s);
+    entry.group.position.y += arcY;
+    entry.group.quaternion.slerpQuaternions(a.startQuat, _wTargetQuat, s);
+    entry.group.scale.lerpVectors(a.startScale, _wTargetScale, s);
+
+    if (a.t >= 1) {
+      a.leftGrip.add(entry.group);
+      entry.group.position.copy(_wristLocalPos);
+      entry.group.quaternion.copy(_wristQuat);
+      entry.group.scale.setScalar(a.wristScale);
+      watchFlyAnim = null;
+      pulseHaptics(0.85, 130);
+      setStatus("⌚ Orologio Citizen indossato al polso sinistro!", "#c4b5fd");
+    }
+  } else {
+    _wTargetPos.copy(entry.homePos || a.startPos);
+    _wTargetQuat.setFromAxisAngle(UP_AXIS, entry.homeRotY || 0);
+    _wTargetScale.copy(entry.homeScale || a.startScale);
+
+    entry.group.position.lerpVectors(a.startPos, _wTargetPos, s);
+    entry.group.position.y += arcY;
+    entry.group.quaternion.slerpQuaternions(a.startQuat, _wTargetQuat, s);
+    entry.group.scale.lerpVectors(a.startScale, _wTargetScale, s);
+
+    if (a.t >= 1) {
+      entry.group.position.copy(_wTargetPos);
+      entry.group.rotation.set(0, entry.homeRotY || 0, 0);
+      entry.group.scale.copy(_wTargetScale);
+      entry.wornOnWrist = false;
+      watchFlyAnim = null;
+      pulseHaptics(0.55, 70);
+      setStatus("⌚ Orologio riposto nella stanza!", "#7dd3fc");
+    }
   }
 }
 
@@ -3120,6 +3208,7 @@ renderer.setAnimationLoop((time, frame) => {
   }
 
   updateKoala(dt);
+  updateWatchFlyAnim(dt);
   updateAssetSwaps(dt);
   { const gt = performance.now() / 1000; for (const e of placedAssets.values()) if (e.gaze) e.gaze.update(renderer, camera, gt); }
   skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
