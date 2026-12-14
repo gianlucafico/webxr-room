@@ -5,7 +5,7 @@ import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
-import { createSkylightAndSnow } from "./skylight.js?v=2";
+import { createSkylightAndSnow } from "./skylight.js?v=3";
 import { createLenticularFrame } from "./lenticular.js?v=1";
 
 // ============================================================================

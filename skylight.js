@@ -132,12 +132,18 @@ const SKY_FRAG = /* glsl */ `
 const SNOW_VERT = /* glsl */ `
   attribute float aSize;
   attribute float aAlpha;
+  attribute float aRot;
+  attribute float aSeed;
   varying float vAlpha;
+  varying float vRot;
+  varying float vSeed;
   void main() {
     vAlpha = aAlpha;
+    vRot = aRot;
+    vSeed = aSeed;
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     float dist = max(0.25, -mvPos.z);
-    gl_PointSize = clamp(aSize * (290.0 / dist), 1.5, 28.0);
+    gl_PointSize = clamp(aSize * (310.0 / dist), 1.8, 30.0);
     gl_Position = projectionMatrix * mvPos;
   }
 `;
@@ -145,15 +151,77 @@ const SNOW_VERT = /* glsl */ `
 const SNOW_FRAG = /* glsl */ `
   precision mediump float;
   varying float vAlpha;
+  varying float vRot;
+  varying float vSeed;
   void main() {
     if (vAlpha <= 0.01) discard;
     vec2 p = gl_PointCoord - 0.5;
+    float c = cos(vRot);
+    float s = sin(vRot);
+    p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
     float r = length(p) * 2.0;
     if (r > 1.0) discard;
-    // Fiocco soffice con centro brillante e alone morbido
-    float core = smoothstep(1.0, 0.15, r);
-    float glow = pow(core, 1.65);
-    gl_FragColor = vec4(0.95, 0.98, 1.0, glow * vAlpha);
+
+    // Mix naturale tra fiocco soffice cotonoso e cristallo a 6 punte delicato
+    float ang = atan(p.y, p.x);
+    float star = 0.5 + 0.5 * cos(ang * 6.0);
+    float crystalMask = mix(1.0, 0.72 + 0.28 * pow(star, 2.0), step(0.45, vSeed));
+    float soft = smoothstep(1.0, 0.08, r / crystalMask);
+    float core = smoothstep(0.55, 0.0, r);
+    float alpha = (pow(soft, 1.45) * 0.85 + core * 0.35) * vAlpha;
+    if (alpha <= 0.01) discard;
+
+    // Tono neve naturale: centro bianco caldo-puro, bordo leggermente freddo azzurrato
+    vec3 col = mix(vec3(0.86, 0.93, 1.0), vec3(1.0, 1.0, 1.0), core);
+    gl_FragColor = vec4(col, min(alpha, 0.96));
+  }
+`;
+
+const ACCUM_VERT = /* glsl */ `
+  attribute float aAccumAlpha;
+  attribute float aAccumSeed;
+  varying vec2 vUv;
+  varying float vAlpha;
+  varying float vSeed;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vAlpha = aAccumAlpha;
+    vSeed = aAccumSeed;
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const ACCUM_FRAG = /* glsl */ `
+  precision mediump float;
+  varying vec2 vUv;
+  varying float vAlpha;
+  varying float vSeed;
+  varying vec3 vWorldPos;
+  void main() {
+    if (vAlpha <= 0.01) discard;
+    vec2 p = (vUv - 0.5) * 2.0;
+    float ang = atan(p.y, p.x);
+    // Bordo organico irregolare per cumuli di neve naturali (mai cerchi perfetti finti!)
+    float wobble = 0.88 + 0.08 * sin(ang * 3.0 + vSeed * 6.283) + 0.05 * cos(ang * 5.0 - vSeed * 12.5);
+    float r = length(p) / wobble;
+    if (r > 1.0) discard;
+
+    // Profilo soffice a cupoletta (più denso al centro, sfumato sui bordi così si fonde coi vicini!)
+    float mound = smoothstep(1.0, 0.05, r);
+    float alpha = pow(mound, 1.35) * vAlpha;
+    if (alpha <= 0.01) discard;
+
+    // Leggera ombreggiatura soffice da volume + micro-luccichio cristalli alla vista Quest 3
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    float sparkleHash = fract(sin(dot(floor(vUv * 10.0) + vSeed * 37.0, vec2(12.9898, 78.233))) * 43758.5453);
+    float glint = pow(max(0.0, sin(sparkleHash * 31.4 + viewDir.x * 14.0 + viewDir.z * 11.0)), 18.0);
+    vec3 col = mix(vec3(0.84, 0.90, 0.98), vec3(0.98, 0.99, 1.0), smoothstep(0.9, 0.15, r));
+    col += vec3(0.18, 0.22, 0.28) * glint * mound;
+
+    gl_FragColor = vec4(col, min(alpha, 0.95));
   }
 `;
 
@@ -213,40 +281,51 @@ export function createSkylightAndSnow(scene) {
   scene.add(group);
 
   // ==========================================================================
-  // Sistema Neve 3D (550 fiocchi leggeri in 1 draw call con collisione piani Quest 3!)
+  // Sistema Neve 3D Realistico:
+  // 1) 720 fiocchi in caduta (1 draw call) con vento organico e cristalli
+  // 2) 1400 cuscinetti di accumulo 3D orizzontali (1 draw call InstancedMesh)
+  //    che restano depositati 1-2 minuti e crescono in spessore sui box viola/piani!
   // ==========================================================================
-  const FLAKE_COUNT = 550;
+  const FLAKE_COUNT = 720;
   const positions = new Float32Array(FLAKE_COUNT * 3);
   const sizes = new Float32Array(FLAKE_COUNT);
   const alphas = new Float32Array(FLAKE_COUNT);
+  const rots = new Float32Array(FLAKE_COUNT);
+  const seeds = new Float32Array(FLAKE_COUNT);
 
   const flakes = new Array(FLAKE_COUNT);
   for (let i = 0; i < FLAKE_COUNT; i++) {
+    const sz = 0.012 + Math.random() * 0.022; // mix fiocchi piccoli fluttuanti + grandi soffici
     flakes[i] = {
-      state: 0,      // 0 = inactive/respawn, 1 = falling, 2 = landed on real surface, 3 = melting
-      vy: 0.24 + Math.random() * 0.20,
-      baseSize: 0.016 + Math.random() * 0.018,
+      state: 0,      // 0 = inactive, 1 = falling
+      vy: 0.14 + (sz * 6.5) + Math.random() * 0.10, // grandi cadono un po' più veloci dei piccoli
+      baseSize: sz,
       phase: Math.random() * Math.PI * 2,
-      driftAmp: 0.06 + Math.random() * 0.09,
-      driftFreq: 0.6 + Math.random() * 0.8,
-      landTimer: 0,
-      maxLand: 7 + Math.random() * 7,
-      meltT: 0,
+      driftAmp: 0.05 + Math.random() * 0.11,
+      driftFreq: 0.45 + Math.random() * 0.75,
+      rotSpeed: (Math.random() - 0.5) * 2.2,
     };
     alphas[i] = 0;
-    sizes[i] = flakes[i].baseSize;
+    sizes[i] = sz;
+    rots[i] = Math.random() * Math.PI * 2;
+    seeds[i] = Math.random();
   }
 
   const snowGeo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(positions, 3);
   const sizeAttr = new THREE.BufferAttribute(sizes, 1);
   const alphaAttr = new THREE.BufferAttribute(alphas, 1);
+  const rotAttr = new THREE.BufferAttribute(rots, 1);
+  const seedAttr = new THREE.BufferAttribute(seeds, 1);
   posAttr.setUsage(THREE.DynamicDrawUsage);
   sizeAttr.setUsage(THREE.DynamicDrawUsage);
   alphaAttr.setUsage(THREE.DynamicDrawUsage);
+  rotAttr.setUsage(THREE.DynamicDrawUsage);
   snowGeo.setAttribute("position", posAttr);
   snowGeo.setAttribute("aSize", sizeAttr);
   snowGeo.setAttribute("aAlpha", alphaAttr);
+  snowGeo.setAttribute("aRot", rotAttr);
+  snowGeo.setAttribute("aSeed", seedAttr);
 
   const snowMat = new THREE.ShaderMaterial({
     vertexShader: SNOW_VERT,
@@ -259,8 +338,88 @@ export function createSkylightAndSnow(scene) {
   const snowPoints = new THREE.Points(snowGeo, snowMat);
   snowPoints.frustumCulled = false;
   snowPoints.visible = false;
-  snowPoints.renderOrder = 2;
+  snowPoints.renderOrder = 3;
   scene.add(snowPoints);
+
+  // --- Accumulo neve 3D sulle superfici (1 sola draw call InstancedMesh!) ---
+  const ACCUM_COUNT = 1400;
+  const accumGeo = new THREE.PlaneGeometry(1, 1);
+  accumGeo.rotateX(-Math.PI / 2); // Sdraiato orizzontalmente sulla superficie!
+  const accumAlphas = new Float32Array(ACCUM_COUNT);
+  const accumSeeds = new Float32Array(ACCUM_COUNT);
+  for (let i = 0; i < ACCUM_COUNT; i++) {
+    accumAlphas[i] = 0;
+    accumSeeds[i] = Math.random();
+  }
+  const accumAlphaAttr = new THREE.InstancedBufferAttribute(accumAlphas, 1);
+  accumAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+  accumGeo.setAttribute("aAccumAlpha", accumAlphaAttr);
+  accumGeo.setAttribute("aAccumSeed", new THREE.InstancedBufferAttribute(accumSeeds, 1));
+
+  const accumMat = new THREE.ShaderMaterial({
+    vertexShader: ACCUM_VERT,
+    fragmentShader: ACCUM_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const accumMesh = new THREE.InstancedMesh(accumGeo, accumMat, ACCUM_COUNT);
+  accumMesh.frustumCulled = false;
+  accumMesh.visible = false;
+  accumMesh.renderOrder = 2;
+  const _dummy = new THREE.Object3D();
+  for (let i = 0; i < ACCUM_COUNT; i++) {
+    _dummy.position.set(0, -100, 0);
+    _dummy.scale.set(0.001, 1, 0.001);
+    _dummy.updateMatrix();
+    accumMesh.setMatrixAt(i, _dummy.matrix);
+  }
+  accumMesh.instanceMatrix.needsUpdate = true;
+  scene.add(accumMesh);
+
+  const accumSlots = new Array(ACCUM_COUNT);
+  for (let i = 0; i < ACCUM_COUNT; i++) {
+    accumSlots[i] = { active: false, age: 0, maxAge: 95, targetAlpha: 0.85, cellKey: null };
+  }
+  let accumCursor = 0;
+  const cellCounts = new Map(); // Griglia spaziale 10cm per far crescere lo spessore dell'accumulo!
+
+  function depositSnow(x, y, z, flakeSize) {
+    // Trova il prossimo slot nel ring buffer (quando pieno, ricicla dolcemente il più vecchio!)
+    const idx = accumCursor;
+    accumCursor = (accumCursor + 1) % ACCUM_COUNT;
+    const slot = accumSlots[idx];
+
+    if (slot.active && slot.cellKey) {
+      const prevC = cellCounts.get(slot.cellKey) || 0;
+      if (prevC <= 1) cellCounts.delete(slot.cellKey);
+      else cellCounts.set(slot.cellKey, prevC - 1);
+    }
+
+    const ck = `${Math.round(x * 10)}_${Math.round(y * 10)}_${Math.round(z * 10)}`;
+    const cnt = (cellCounts.get(ck) || 0) + 1;
+    cellCounts.set(ck, cnt);
+
+    // Man mano che più fiocchi cadono nello stesso punto, il manto cresce leggermente in spessore e ampiezza!
+    const stackH = Math.min(0.022, (cnt - 1) * 0.0018);
+    const radius = (0.024 + flakeSize * 1.45 + Math.min(0.022, cnt * 0.0022)) * (0.85 + Math.random() * 0.35);
+
+    _dummy.position.set(x, y + 0.002 + stackH + (idx % 7) * 0.00018, z);
+    _dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    _dummy.scale.set(radius * 2.0, 1, radius * (1.75 + Math.random() * 0.5));
+    _dummy.updateMatrix();
+    accumMesh.setMatrixAt(idx, _dummy.matrix);
+    accumMesh.instanceMatrix.needsUpdate = true;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 75 + Math.random() * 55; // Resta depositato 75-130 secondi (accumulo vero!)
+    slot.targetAlpha = Math.min(0.92, 0.58 + cnt * 0.05 + Math.random() * 0.14);
+    slot.cellKey = ck;
+    accumAlphas[idx] = 0.08;
+    accumMesh.visible = true;
+  }
 
   let enabled = false;
   let openProgress = 0;
@@ -271,6 +430,7 @@ export function createSkylightAndSnow(scene) {
 
   const _local = new THREE.Vector3();
   const _world = new THREE.Vector3();
+  const _upAxis = new THREE.Vector3(0, 1, 0);
   const _testPt = new THREE.Vector3();
   const _horizPlanes = [];
 
@@ -283,7 +443,7 @@ export function createSkylightAndSnow(scene) {
     _local.set(lx, -0.02, lz);
     // Applica scala, rotazione e posizione mondo del lucernario
     _world.copy(_local).multiplyScalar(scaleFactor);
-    _world.applyAxisAngle(new THREE.Vector3(0, 1, 0), group.rotation.y);
+    _world.applyAxisAngle(_upAxis, group.rotation.y);
     _world.add(group.position);
 
     positions[i * 3] = _world.x;
@@ -293,9 +453,7 @@ export function createSkylightAndSnow(scene) {
     positions[i * 3 + 2] = _world.z;
 
     f.state = 1;
-    f.landTimer = 0;
-    f.meltT = 0;
-    f.vy = 0.22 + Math.random() * 0.19;
+    f.vy = 0.14 + (f.baseSize * 6.5) + Math.random() * 0.10;
     sizes[i] = f.baseSize;
     alphas[i] = prefillHeight ? 0.85 : 0.05;
   }
@@ -359,7 +517,7 @@ export function createSkylightAndSnow(scene) {
       hitMesh.visible = false;
     }
 
-    if (!snowPoints.visible) return;
+    if (!snowPoints.visible && !accumMesh.visible) return;
 
     // Raccogli piani orizzontali reali Quest 3 su cui la neve può appoggiarsi (tavoli, mensole, divani, pavimento!)
     _horizPlanes.length = 0;
@@ -382,6 +540,9 @@ export function createSkylightAndSnow(scene) {
 
     let anyAlive = false;
     const spawnAllowed = enabled && openProgress > 0.22;
+    // Folata di vento dolce e naturale nella stanza
+    const gustX = Math.sin(elapsed * 0.27) * 0.045 + Math.sin(elapsed * 0.71) * 0.02;
+    const gustZ = Math.cos(elapsed * 0.23) * 0.035;
 
     for (let i = 0; i < FLAKE_COUNT; i++) {
       const f = flakes[i];
@@ -398,121 +559,132 @@ export function createSkylightAndSnow(scene) {
       let fy = positions[idx + 1];
       let fz = positions[idx + 2];
 
-      if (f.state === 1) {
-        // Caduta morbida con ondeggio naturale del vento
-        const prevY = fy;
-        fy -= f.vy * safeDt;
-        fx += Math.sin(elapsed * f.driftFreq + f.phase) * f.driftAmp * safeDt;
-        fz += Math.cos(elapsed * f.driftFreq * 0.83 + f.phase) * f.driftAmp * safeDt;
+      // Caduta organica con vento, turbolenza leggera e rotazione del cristallo
+      const prevY = fy;
+      fy -= f.vy * safeDt;
+      fx += (gustX + Math.sin(elapsed * f.driftFreq + f.phase) * f.driftAmp) * safeDt;
+      fz += (gustZ + Math.cos(elapsed * f.driftFreq * 0.83 + f.phase) * f.driftAmp) * safeDt;
+      rots[i] += f.rotSpeed * safeDt;
 
-        // Solo quando scende sotto il soffitto diventa visibile
-        if (fy > skyY - 0.01) {
-          alphas[i] = 0;
+      // Solo quando scende sotto il soffitto diventa visibile
+      if (fy > skyY - 0.01) {
+        alphas[i] = 0;
+      } else {
+        const fadeIn = Math.min(1.0, (skyY - fy) / 0.25);
+        alphas[i] = fadeIn * 0.94 * Math.max(0.25, openProgress);
+      }
+
+      // Controlla atterraggio sulle superfici viola "Posa Neve" (divani, tavoli, mensole custom)
+      let landed = false;
+      let landY = fy;
+      if (fy < skyY - 0.15 && snowZones && snowZones.length) {
+        for (let s = 0; s < snowZones.length; s++) {
+          const sz = snowZones[s];
+          const topY = sz.pos.y + sz.dims[1] * 0.5;
+          if (prevY >= topY - 0.035 && fy <= topY) {
+            const dx = fx - sz.pos.x;
+            const dz = fz - sz.pos.z;
+            const c = Math.cos(-sz.rotY);
+            const sn = Math.sin(-sz.rotY);
+            const lx = dx * c - dz * sn;
+            const lz = dx * sn + dz * c;
+            if (Math.abs(lx) <= sz.dims[0] * 0.5 && Math.abs(lz) <= sz.dims[2] * 0.5) {
+              landY = topY;
+              landed = true;
+              break;
+            }
+          }
+        }
+      }
+      // Controlla atterraggio sulle superfici reali Quest 3 (tavolo, mensole, divano, pavimento!)
+      if (!landed && fy < skyY - 0.15) {
+        for (let p = 0; p < _horizPlanes.length; p++) {
+          const pl = _horizPlanes[p];
+          const py = pl.pos.y;
+          if (prevY >= py - 0.025 && fy <= py) {
+            let hitPlane = false;
+            if (pl.polygon && pl.polygon.length >= 3 && pl.quatInv) {
+              _testPt.set(fx - pl.pos.x, 0, fz - pl.pos.z).applyQuaternion(pl.quatInv);
+              hitPlane = pointInPolygonXZ(_testPt.x, _testPt.z, pl.polygon);
+            } else {
+              const approxR = Math.sqrt(Math.max(0.2, pl.area || 1.0) / Math.PI);
+              const dx = fx - pl.pos.x;
+              const dz = fz - pl.pos.z;
+              hitPlane = (dx * dx + dz * dz) <= approxR * approxR;
+            }
+            if (hitPlane) {
+              landY = py;
+              landed = true;
+              break;
+            }
+          }
+        }
+        // Fallback pavimento base (y = 0.002) se fuori dai piani mappati o su tablet
+        if (!landed && fy <= 0.002) {
+          landY = 0.002;
+          landed = true;
+        }
+      }
+
+      if (landed) {
+        // Deposita la neve nel manto accumulato e fai ripartire il fiocco dal cielo!
+        depositSnow(fx, landY, fz, f.baseSize);
+        if (spawnAllowed) {
+          spawnFlake(i, false);
+          anyAlive = true;
         } else {
-          const fadeIn = Math.min(1.0, (skyY - fy) / 0.25);
-          alphas[i] = fadeIn * 0.92 * Math.max(0.25, openProgress);
+          f.state = 0;
+          alphas[i] = 0;
         }
-
-        // Controlla atterraggio sulle superfici viola "Posa Neve" (divani, tavoli, mensole custom)
-        let landed = false;
-        if (fy < skyY - 0.15 && snowZones && snowZones.length) {
-          for (let s = 0; s < snowZones.length; s++) {
-            const sz = snowZones[s];
-            const topY = sz.pos.y + sz.dims[1] * 0.5 + 0.005;
-            if (prevY >= topY - 0.03 && fy <= topY) {
-              const dx = fx - sz.pos.x;
-              const dz = fz - sz.pos.z;
-              const c = Math.cos(-sz.rotY);
-              const sn = Math.sin(-sz.rotY);
-              const lx = dx * c - dz * sn;
-              const lz = dx * sn + dz * c;
-              if (Math.abs(lx) <= sz.dims[0] * 0.5 && Math.abs(lz) <= sz.dims[2] * 0.5) {
-                fy = topY;
-                f.state = 2;
-                f.landTimer = 0;
-                alphas[i] = 0.92;
-                sizes[i] = f.baseSize * 0.95;
-                landed = true;
-                break;
-              }
-            }
-          }
-        }
-        // Controlla atterraggio sulle superfici reali Quest 3 (tavolo, mensole, divano, pavimento!)
-        if (!landed && fy < skyY - 0.15) {
-          for (let p = 0; p < _horizPlanes.length; p++) {
-            const pl = _horizPlanes[p];
-            const py = pl.pos.y + 0.005;
-            if (prevY >= py - 0.02 && fy <= py) {
-              // Controlla se (fx, fz) cade dentro il poligono reale del piano!
-              let hitPlane = false;
-              if (pl.polygon && pl.polygon.length >= 3 && pl.quatInv) {
-                _testPt.set(fx - pl.pos.x, 0, fz - pl.pos.z).applyQuaternion(pl.quatInv);
-                hitPlane = pointInPolygonXZ(_testPt.x, _testPt.z, pl.polygon);
-              } else {
-                const approxR = Math.sqrt(Math.max(0.2, pl.area || 1.0) / Math.PI);
-                const dx = fx - pl.pos.x;
-                const dz = fz - pl.pos.z;
-                hitPlane = (dx * dx + dz * dz) <= approxR * approxR;
-              }
-              if (hitPlane) {
-                fy = py;
-                f.state = 2;
-                f.landTimer = 0;
-                alphas[i] = 0.90;
-                sizes[i] = f.baseSize * 0.95;
-                landed = true;
-                break;
-              }
-            }
-          }
-          // Fallback pavimento base (y = 0.006) se fuori dai piani mappati o su tablet
-          if (!landed && fy <= 0.006) {
-            fy = 0.006;
-            f.state = 2;
-            f.landTimer = 0;
-            alphas[i] = 0.85;
-            sizes[i] = f.baseSize * 0.9;
-          }
-        }
-
+      } else {
         positions[idx] = fx;
         positions[idx + 1] = fy;
         positions[idx + 2] = fz;
         anyAlive = true;
-      } else if (f.state === 2) {
-        // Appoggiato fermo sulla superficie reale (tavolo/mensola/pavimento)!
-        f.landTimer += safeDt;
-        if (f.landTimer >= f.maxLand || !enabled) {
-          f.state = 3;
-          f.meltT = 0;
-        }
-        anyAlive = true;
-      } else if (f.state === 3) {
-        // Scioglimento dolce sul tavolo/pavimento
-        f.meltT += safeDt * 0.65;
-        if (f.meltT >= 1.0) {
-          if (spawnAllowed) {
-            spawnFlake(i, false);
-            anyAlive = true;
-          } else {
-            f.state = 0;
-            alphas[i] = 0;
-          }
-        } else {
-          alphas[i] = (1.0 - f.meltT) * 0.85;
-          sizes[i] = f.baseSize * (1.0 - f.meltT * 0.6);
-          anyAlive = true;
-        }
       }
+    }
+
+    // Aggiorna il manto di neve accumulato (fade-in morbido, sosta 75-130s, scioglimento dolce)
+    let anyAccum = false;
+    let accumDirty = false;
+    for (let i = 0; i < ACCUM_COUNT; i++) {
+      const slot = accumSlots[i];
+      if (!slot.active) continue;
+      // Quando spegni Cielo+Neve, il manto si scioglie gradualmente in ~7-9 secondi
+      slot.age += enabled ? safeDt : safeDt * 12.0;
+      const prevA = accumAlphas[i];
+      if (slot.age >= slot.maxAge) {
+        slot.active = false;
+        accumAlphas[i] = 0;
+        if (slot.cellKey) {
+          const prevC = cellCounts.get(slot.cellKey) || 0;
+          if (prevC <= 1) cellCounts.delete(slot.cellKey);
+          else cellCounts.set(slot.cellKey, prevC - 1);
+          slot.cellKey = null;
+        }
+      } else {
+        const fadeIn = Math.min(1.0, slot.age / 0.8);
+        const meltWindow = 10.0;
+        const fadeOut = slot.age > slot.maxAge - meltWindow
+          ? Math.max(0.0, (slot.maxAge - slot.age) / meltWindow)
+          : 1.0;
+        accumAlphas[i] = slot.targetAlpha * fadeIn * fadeOut;
+        anyAccum = true;
+      }
+      if (Math.abs(accumAlphas[i] - prevA) > 0.003) accumDirty = true;
     }
 
     posAttr.needsUpdate = true;
     sizeAttr.needsUpdate = true;
     alphaAttr.needsUpdate = true;
+    rotAttr.needsUpdate = true;
+    if (accumDirty) accumAlphaAttr.needsUpdate = true;
 
     if (!enabled && !anyAlive && openProgress <= 0.002) {
       snowPoints.visible = false;
+    }
+    if (!enabled && !anyAccum && openProgress <= 0.002) {
+      accumMesh.visible = false;
     }
   }
 
