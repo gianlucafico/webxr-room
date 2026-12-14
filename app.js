@@ -5,7 +5,7 @@ import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
-import { createSkylightAndSnow } from "./skylight.js?v=1";
+import { createSkylightAndSnow } from "./skylight.js?v=2";
 import { createLenticularFrame } from "./lenticular.js?v=1";
 
 // ============================================================================
@@ -998,7 +998,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       pos: posArr,
       rotY,
       scale: entry.scaleFactor,
-      ...(entry.dims ? { dims: [...entry.dims], isOccluder: true } : {}),
+      ...(entry.dims ? { dims: [...entry.dims], isOccluder: !!entry.def.isOccluder, isSnowZone: !!entry.def.isSnowZone } : {}),
       ...(anchorRel ? { anchorRel } : {}),
       ...(calibRel ? { calibRel } : {}),
       ...(roomRel ? { roomRel } : {}),
@@ -1265,9 +1265,10 @@ function buildCatalogPanel() {
   catalogGroup.add(skyLockBtn);
   catalogGroup.add(makeActionButton("📐 Sposta Cielo", 0.105, -0.534 - extraY, 0.010, "selectSkylight", 0.195));
 
-  // Riga Maschere Invisibili (Depth Occluders per divani, tavoli, muri)
-  catalogGroup.add(makeActionButton("🧱 + Maschera", -0.105, -0.606 - extraY, 0.010, "addOccluder", 0.195));
-  occluderBtnGuidesMesh = makeActionButton("👁️ Guide: OFF", 0.105, -0.606 - extraY, 0.010, "toggleOccluderGuides", 0.195);
+  // Riga Maschere Invisibili (Verdi = nascondi oggetti, Viola = posa neve)
+  catalogGroup.add(makeActionButton("🧱 + Maschera", -0.135, -0.606 - extraY, 0.010, "addOccluder", 0.132));
+  catalogGroup.add(makeActionButton("❄️ + Neve",     0.000, -0.606 - extraY, 0.010, "addSnowZone", 0.125, 0x6b21a8));
+  occluderBtnGuidesMesh = makeActionButton("👁️ Guide: OFF", 0.135, -0.606 - extraY, 0.010, "toggleOccluderGuides", 0.132);
   catalogGroup.add(occluderBtnGuidesMesh);
 
   // Dimensioni Maschera selezionata: Larghezza (L), Altezza (A), Profondità (P)
@@ -1408,14 +1409,17 @@ function scaleSelectedAsset(factor) {
   statusText.textContent = `Scala ${entry.def.label}: ${Math.round(entry.scaleFactor * 100)}%`;
 }
 
-// --- Maschere Invisibili (Depth Occluders per nascondere oggetti dietro divani/muri) ---
+// --- Maschere Invisibili (Verdi = Depth Occluder, Viola = Posa Neve) ---
 const occluderDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true });
 const occluderGuideMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.28, depthWrite: false });
 const occluderEdgeMat = new THREE.LineBasicMaterial({ color: 0x4ade80 });
+const snowZoneGuideMat = new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.30, depthWrite: false });
+const snowZoneEdgeMat = new THREE.LineBasicMaterial({ color: 0xc084fc });
+const _snowZones = [];
 
 function refreshOccluderGuides() {
   for (const entry of placedAssets.values()) {
-    if (!entry.def.isOccluder) continue;
+    if (!entry.def.isOccluder && !entry.def.isSnowZone) continue;
     if (entry.guideMesh) entry.guideMesh.visible = occluderGuidesVisible;
     if (entry.edgeMesh) entry.edgeMesh.visible = occluderGuidesVisible;
     if (entry.hitMesh) entry.hitMesh.visible = occluderGuidesVisible;
@@ -1437,34 +1441,40 @@ function updateOccluderBox(entry) {
   if (entry.hitMesh) entry.hitMesh.scale.set(w, h, d);
 }
 
-function spawnOccluder(customId = null, savedPose = null) {
+function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
+  const isSnow = kind === "snowzone" || customId?.startsWith("snowzone_") || !!savedPose?.isSnowZone;
+  const prefix = isSnow ? "snowzone_" : "occluder_";
   let id = customId;
   if (!id) {
     let n = 1;
-    while (placedAssets.has(`occluder_${n}`)) n++;
-    id = `occluder_${n}`;
+    while (placedAssets.has(`${prefix}${n}`)) n++;
+    id = `${prefix}${n}`;
   }
   if (placedAssets.has(id)) {
     selectedAssetId = id;
     return placedAssets.get(id);
   }
+  const defaultDims = isSnow ? [1.2, 0.12, 0.70] : [1.2, 0.85, 0.75];
   const dims = (savedPose && Array.isArray(savedPose.dims) && savedPose.dims.length === 3)
-    ? savedPose.dims.map((v) => Math.max(0.08, Math.min(6.0, Number(v) || 1)))
-    : [1.2, 0.85, 0.75];
+    ? savedPose.dims.map((v) => Math.max(0.05, Math.min(6.0, Number(v) || 1)))
+    : defaultDims;
 
   const wrapper = new THREE.Group();
   const unitGeo = new THREE.BoxGeometry(1, 1, 1);
 
-  const depthMesh = new THREE.Mesh(unitGeo, occluderDepthMat);
-  depthMesh.renderOrder = -10;
-  wrapper.add(depthMesh);
+  let depthMesh = null;
+  if (!isSnow) {
+    depthMesh = new THREE.Mesh(unitGeo, occluderDepthMat);
+    depthMesh.renderOrder = -10;
+    wrapper.add(depthMesh);
+  }
 
-  const guideMesh = new THREE.Mesh(unitGeo, occluderGuideMat);
+  const guideMesh = new THREE.Mesh(unitGeo, isSnow ? snowZoneGuideMat : occluderGuideMat);
   guideMesh.renderOrder = 5;
   guideMesh.visible = occluderGuidesVisible;
   wrapper.add(guideMesh);
 
-  const edgeMesh = new THREE.LineSegments(new THREE.EdgesGeometry(unitGeo), occluderEdgeMat);
+  const edgeMesh = new THREE.LineSegments(new THREE.EdgesGeometry(unitGeo), isSnow ? snowZoneEdgeMat : occluderEdgeMat);
   edgeMesh.renderOrder = 6;
   edgeMesh.visible = occluderGuidesVisible;
   wrapper.add(edgeMesh);
@@ -1480,13 +1490,15 @@ function spawnOccluder(customId = null, savedPose = null) {
     wrapper.position.fromArray(savedPose.pos);
     wrapper.rotation.y = savedPose.rotY || 0;
   } else {
-    wrapper.position.set(0, 0.85, -1.35);
+    wrapper.position.set(0, isSnow ? 0.55 : 0.85, -1.35);
   }
 
   scene.add(wrapper);
-  const label = `🧱 Maschera ${id.replace("occluder_", "")}`;
+  const label = isSnow
+    ? `❄️ Posa Neve ${id.replace("snowzone_", "")}`
+    : `🧱 Maschera ${id.replace("occluder_", "")}`;
   const entryObj = {
-    def: { id, label, isOccluder: true },
+    def: { id, label, isOccluder: !isSnow, isSnowZone: isSnow },
     group: wrapper,
     baseScale: 1,
     scaleFactor: 1,
@@ -1874,7 +1886,8 @@ function handleAction(hitObj, sourceController = null) {
       }
     }
   }
-  else if (action === "addOccluder") spawnOccluder();
+  else if (action === "addOccluder") spawnOccluder(null, null, "occluder");
+  else if (action === "addSnowZone") spawnOccluder(null, null, "snowzone");
   else if (action === "toggleOccluderGuides") {
     occluderGuidesVisible = !occluderGuidesVisible;
     refreshOccluderGuides();
@@ -2767,8 +2780,12 @@ async function boot() {
   if (saved.assets && Object.keys(saved.assets).length > 0) {
     const loadPromises = [];
     for (const [id, pose] of Object.entries(saved.assets)) {
+      if (id.startsWith("snowzone_") || pose?.isSnowZone) {
+        spawnOccluder(id, pose, "snowzone");
+        continue;
+      }
       if (id.startsWith("occluder_") || pose?.isOccluder) {
-        spawnOccluder(id, pose);
+        spawnOccluder(id, pose, "occluder");
         continue;
       }
       const def = ASSET_CATALOG.find((a) => a.id === id);
@@ -3223,8 +3240,16 @@ renderer.setAnimationLoop((time, frame) => {
   updateKoala(dt);
   updateWatchFlyAnim(dt);
   updateAssetSwaps(dt);
-  { const gt = performance.now() / 1000; for (const e of placedAssets.values()) { if (e.gaze) e.gaze.update(renderer, camera, gt); if (e.lenticular) e.lenticular.update(dt); } }
-  skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"));
+  _snowZones.length = 0;
+  {
+    const gt = performance.now() / 1000;
+    for (const e of placedAssets.values()) {
+      if (e.gaze) e.gaze.update(renderer, camera, gt);
+      if (e.lenticular) e.lenticular.update(dt);
+      if (e.def?.isSnowZone) _snowZones.push({ pos: e.group.position, rotY: e.group.rotation.y, dims: e.dims });
+    }
+  }
+  skylight.update(dt, roomPlanes, selectedAssetId === "__skylight__", isLocked("skylight"), _snowZones);
 
   if (renderer.xr.isPresenting) {
     renderer.render(scene, camera);

@@ -340,7 +340,7 @@ export function createSkylightAndSnow(scene) {
     group.scale.set(scaleFactor, 1, scaleFactor);
   }
 
-  function update(dt, roomPlanes, isSelected, isLocked) {
+  function update(dt, roomPlanes, isSelected, isLocked, snowZones = []) {
     const safeDt = Math.min(dt, 0.05);
     elapsed += safeDt;
 
@@ -413,9 +413,33 @@ export function createSkylightAndSnow(scene) {
           alphas[i] = fadeIn * 0.92 * Math.max(0.25, openProgress);
         }
 
-        // Controlla atterraggio sulle superfici reali Quest 3 (tavolo, mensole, divano, pavimento!)
+        // Controlla atterraggio sulle superfici viola "Posa Neve" (divani, tavoli, mensole custom)
         let landed = false;
-        if (fy < skyY - 0.15) {
+        if (fy < skyY - 0.15 && snowZones && snowZones.length) {
+          for (let s = 0; s < snowZones.length; s++) {
+            const sz = snowZones[s];
+            const topY = sz.pos.y + sz.dims[1] * 0.5 + 0.005;
+            if (prevY >= topY - 0.03 && fy <= topY) {
+              const dx = fx - sz.pos.x;
+              const dz = fz - sz.pos.z;
+              const c = Math.cos(-sz.rotY);
+              const sn = Math.sin(-sz.rotY);
+              const lx = dx * c - dz * sn;
+              const lz = dx * sn + dz * c;
+              if (Math.abs(lx) <= sz.dims[0] * 0.5 && Math.abs(lz) <= sz.dims[2] * 0.5) {
+                fy = topY;
+                f.state = 2;
+                f.landTimer = 0;
+                alphas[i] = 0.92;
+                sizes[i] = f.baseSize * 0.95;
+                landed = true;
+                break;
+              }
+            }
+          }
+        }
+        // Controlla atterraggio sulle superfici reali Quest 3 (tavolo, mensole, divano, pavimento!)
+        if (!landed && fy < skyY - 0.15) {
           for (let p = 0; p < _horizPlanes.length; p++) {
             const pl = _horizPlanes[p];
             const py = pl.pos.y + 0.005;
