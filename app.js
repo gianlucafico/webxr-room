@@ -1906,12 +1906,12 @@ function handleAction(hitObj, sourceController = null) {
 const controllerGrips = [];
 // Calibrato dal video reale sul Quest 3 (con orologio fisico sul polso sinistro):
 // In Left controllerGrip: -X = dorso mano/polso, +Y = verso gomito, +Z = giù lungo il manico
-const _wristColX = new THREE.Vector3(0, -0.52, -0.85).normalize(); // corona 3h / asse foro bracciale -> inclinato ~18° verso destra/dita
+const _wristColX = new THREE.Vector3(0, -0.88, -0.47).normalize(); // corona 3h / asse avambraccio: parallelo al cinturino Garmin reale!
 const _wristColZ = new THREE.Vector3(-1, 0, 0);                     // quadrante -> dorso del polso verso gli occhi
 const _wristColY = new THREE.Vector3().crossVectors(_wristColZ, _wristColX).normalize(); // 12h -> lato pollice
 const _wristRotMat = new THREE.Matrix4().makeBasis(_wristColX, _wristColY, _wristColZ);
 const _wristQuat = new THREE.Quaternion().setFromRotationMatrix(_wristRotMat);
-const _wristLocalPos = new THREE.Vector3(-0.022, 0.068, 0.082);
+const _wristLocalPos = new THREE.Vector3(-0.052, 0.076, 0.078);
 let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
 const _wTargetPos = new THREE.Vector3();
 const _wTargetQuat = new THREE.Quaternion();
@@ -1936,7 +1936,7 @@ function toggleWearWristWatch(assetId) {
     entry.homePos = entry.group.position.clone();
     entry.homeRotY = entry.group.rotation.y;
     entry.homeScale = entry.group.scale.clone();
-    const wristScale = (0.064 / (entry.def.size || 0.085)) * entry.baseScale;
+    const wristScale = (0.068 / (entry.def.size || 0.085)) * entry.baseScale;
     watchFlyAnim = {
       assetId,
       dir: "toWrist",
