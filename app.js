@@ -1916,16 +1916,16 @@ function makeWristQuat(colXArr, rollDeg = 0) {
 }
 
 const WRIST_PRESETS = [
-  { name: "POSIZIONE 1",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],   0) },
-  { name: "POSIZIONE 2",  pos: new THREE.Vector3(-0.064, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],   0) },
-  { name: "POSIZIONE 3",  pos: new THREE.Vector3(-0.040, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],   0) },
-  { name: "POSIZIONE 4",  pos: new THREE.Vector3(-0.052, 0.058, 0.066), quat: makeWristQuat([0, -0.88, -0.47],   0) },
-  { name: "POSIZIONE 5",  pos: new THREE.Vector3(-0.052, 0.094, 0.088), quat: makeWristQuat([0, -0.88, -0.47],   0) },
-  { name: "POSIZIONE 6",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.96, -0.28],   0) },
-  { name: "POSIZIONE 7",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66],   0) },
-  { name: "POSIZIONE 8",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47],  22) },
-  { name: "POSIZIONE 9",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.88, -0.47], -22) },
-  { name: "POSIZIONE 10", pos: new THREE.Vector3(-0.060, 0.088, 0.084), quat: makeWristQuat([0, -0.92, -0.39],  15) },
+  { name: "POS 7.1 (base)", pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66],   0) },
+  { name: "POS 7.2 (+su)",  pos: new THREE.Vector3(-0.058, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66],   0) },
+  { name: "POS 7.3 (+giu)", pos: new THREE.Vector3(-0.046, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66],   0) },
+  { name: "POS 7.4 (mano)", pos: new THREE.Vector3(-0.052, 0.068, 0.072), quat: makeWristQuat([0, -0.75, -0.66],   0) },
+  { name: "POS 7.5 (gom.)", pos: new THREE.Vector3(-0.052, 0.084, 0.084), quat: makeWristQuat([0, -0.75, -0.66],   0) },
+  { name: "POS 7.6 (+6°)",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.68, -0.73],   0) },
+  { name: "POS 7.7 (-6°)",  pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.81, -0.59],   0) },
+  { name: "POS 7.8 (r+10)", pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66],  10) },
+  { name: "POS 7.9 (r-10)", pos: new THREE.Vector3(-0.052, 0.076, 0.078), quat: makeWristQuat([0, -0.75, -0.66], -10) },
+  { name: "POS 7.10 (mix)", pos: new THREE.Vector3(-0.058, 0.082, 0.083), quat: makeWristQuat([0, -0.72, -0.69],   8) },
 ];
 let wristPresetIdx = 0;
 let wristBadgeSprite = null;
