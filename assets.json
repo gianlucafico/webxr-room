@@ -1,5 +1,5 @@
 [
-  { "id": "quadro_rosso",    "label": "Quadro Rosso",      "file": "./assets/quadro_rosso_perfetto.glb",     "size": 0.55 },
+  { "id": "quadro_rosso",    "label": "Quadro Rosso",      "file": "./assets/quadro_rosso_perfetto.glb?v=2", "size": 0.55 },
   { "id": "quadro_albero",   "label": "Quadro Albero 5P",  "file": "./assets/quadro_albero_5pannelli.glb",     "altFile": "./assets/quadro_albero_foto3.glb?v=1", "altFile2": "./assets/quadro_albero_foto2.glb?v=1", "size": 0.78 },
   { "id": "quadro_marilyn",  "label": "Marilyn 4P",        "file": "./assets/quadro_marilyn_4pannelli.glb",  "altFile": "./assets/quadro_marilyn_foto.glb?v=2", "size": 0.78 },
   { "id": "cornice_oro",     "label": "Cornice Oro",       "file": "./assets/cornice_oro_foto.glb",
