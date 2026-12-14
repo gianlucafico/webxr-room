@@ -16,7 +16,11 @@
   { "id": "statuetta_trio",  "label": "🛡️ Statuetta Trio", "file": "./assets/statuetta_trio.glb?v=4",             "size": 0.30 },
   { "id": "dance_3d",        "label": "💃 Ballo 3D",        "file": "./assets/dance_3d.glb?v=6",                   "size": 0.34 },
   { "id": "dance_meshy",     "label": "💃 Ballo 360° Meshy","file": "./assets/dance_meshy_3d.glb?v=2",             "size": 0.36 },
-  { "id": "cane_ceramica", "label": "🐶 Cane Ceramica",  "file": "./assets/cane_ceramica_trellis2.glb?v=5", "size": 0.30 },
+  { "id": "cane_ceramica", "label": "🐶 Cane Ceramica",  "file": "./assets/cane_ceramica_trellis2.glb?v=5",
+    "altFiles": [
+      "./assets/grinch_trellis2.glb?v=1",
+      "./assets/gattino_trellis2.glb?v=1"
+    ], "swapAlign": "base", "swapStyle": "instant", "size": 0.30 },
   { "id": "cane_peluche",  "label": "🧶 Cane Uncinetto", "file": "./assets/cane_peluche_trellis2.glb?v=2", "size": 0.30 },
   { "id": "albero_koala", "label": "🎄 Albero Koala", "file": "./assets/albero_koala_v3.glb?v=4", "size": 0.60 },
   { "id": "orologio_polso", "label": "⌚ Civizen Polso", "file": "./assets/orologio_citizen_polso.glb?v=2", "size": 0.085, "wearableWrist": true },

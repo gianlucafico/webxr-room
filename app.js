@@ -1773,6 +1773,7 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
         group: wrapper,
         baseScale,
         scaleFactor,
+        localBox: new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center)),
         variantRoots: [root],
         variantLoading: [false],
         variantPromises: [null],
@@ -1840,9 +1841,21 @@ function preloadAssetVariant(entry, which = 1) {
       (gltf) => {
         const altRoot = gltf.scene;
         const altBox = new THREE.Box3().setFromObject(altRoot);
+        const altSize = altBox.getSize(new THREE.Vector3());
         const altCenter = altBox.getCenter(new THREE.Vector3());
-        // Centra X e Y lasciando Z=0 a filo muro così le cornici sporgono pulite verso la stanza!
-        altRoot.position.set(-altCenter.x, -altCenter.y, 0);
+        if (entry.def?.swapAlign === "base" && entry.localBox) {
+          const baseSize = entry.localBox.getSize(new THREE.Vector3());
+          const baseMax = Math.max(baseSize.x, baseSize.y, baseSize.z, 0.001);
+          const altMax = Math.max(altSize.x, altSize.y, altSize.z, 0.001);
+          const s = baseMax / altMax;
+          altRoot.scale.multiplyScalar(s);
+          const scaledBox = new THREE.Box3().setFromObject(altRoot);
+          const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+          altRoot.position.set(-scaledCenter.x, entry.localBox.min.y - scaledBox.min.y, -scaledCenter.z);
+        } else {
+          // Centra X e Y lasciando Z=0 a filo muro così le cornici sporgono pulite verso la stanza!
+          altRoot.position.set(-altCenter.x, -altCenter.y, 0);
+        }
         altRoot.visible = false;
         entry.group.add(altRoot);
         entry.variantRoots[which] = altRoot;
