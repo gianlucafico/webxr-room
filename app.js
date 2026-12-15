@@ -2156,6 +2156,28 @@ function handleAction(hitObj, sourceController = null) {
 }
 
 const controllerGrips = [];
+const controllerModels = [];
+const controllerLines = [];
+
+function updateControllerVisibility() {
+  let watchWorn = false;
+  for (const e of placedAssets.values()) {
+    if (e.def?.wearableWrist && e.wornOnWrist) { watchWorn = true; break; }
+  }
+  const menuOpen = catalogGroup.visible;
+  for (let i = 0; i < controllerModels.length; i++) {
+    // Nascondi sempre i modelli 3D virtuali dei controller in Passthrough quando hai l'orologio al polso
+    // (o quando il menu è chiuso), così vedi solo il tuo polso reale con l'orologio!
+    controllerModels[i].visible = !watchWorn && menuOpen;
+  }
+  for (let i = 0; i < controllerLines.length; i++) {
+    const isLeft = controllerGrips[i]?.userData?.handedness === "left";
+    // Con l'orologio al polso sinistro spegni del tutto il laser sinistro (zero raggi che escono dal polso!)
+    // e rendi super discreto il puntatore destro così puoi ancora cliccare i quadri o togliere l'orologio.
+    controllerLines[i].visible = !(watchWorn && isLeft);
+    controllerLines[i].material.opacity = watchWorn ? (menuOpen ? 0.55 : 0.22) : 0.65;
+  }
+}
 // Posizione definitiva calibrata sul polso sinistro (POS 7.4 confermata sul Quest 3)
 function makeWristQuat(colXArr, rollDeg = 0) {
   const cx = new THREE.Vector3(...colXArr).normalize();
@@ -2400,14 +2422,19 @@ for (let i = 0; i < 2; i++) {
   const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -2.5)]);
   const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65 }));
   controller.add(line);
+  controllerLines.push(line);
   scene.add(controller);
 
   const grip = renderer.xr.getControllerGrip(i);
-  grip.add(controllerModelFactory.createControllerModel(grip));
+  const ctrlModel = controllerModelFactory.createControllerModel(grip);
+  ctrlModel.visible = false;
+  grip.add(ctrlModel);
+  controllerModels.push(ctrlModel);
   scene.add(grip);
   controllerGrips.push(grip);
   controller.addEventListener("connected", (e) => {
     grip.userData.handedness = e.data?.handedness || "";
+    updateControllerVisibility();
   });
 
   controller.addEventListener("selectstart", () => {
@@ -3585,6 +3612,7 @@ renderer.setAnimationLoop((time, frame) => {
 
   updateKoala(dt);
   updateWatchFlyAnim(dt);
+  updateControllerVisibility();
   updateAssetSwaps(dt);
   _snowZones.length = 0;
   _snowEmitters.length = 0;
