@@ -2175,13 +2175,17 @@ const controllerModels = [];
 const controllerLines = [];
 
 function isHandTrackingActive() {
-  for (const h of hands) {
-    if (h.joints?.wrist) {
-      h.joints.wrist.getWorldPosition(_wTargetPos);
-      if (_wTargetPos.lengthSq() > 1e-4) return true;
-    }
+  const sess = renderer.xr.getSession();
+  if (!sess) return false;
+  let hasHand = false;
+  let hasController = false;
+  for (const src of sess.inputSources) {
+    if (src.hand) hasHand = true;
+    else if (src.gamepad) hasController = true;
   }
-  return false;
+  // Appena riprendi in mano i controller fisici, tornano subito attivi al 100%!
+  if (hasController) return false;
+  return hasHand;
 }
 
 function updateControllerVisibility() {
@@ -2193,18 +2197,17 @@ function updateControllerVisibility() {
   const usingHands = isHandTrackingActive();
 
   for (let i = 0; i < controllerModels.length; i++) {
-    controllerModels[i].visible = !usingHands && !watchWorn && menuOpen;
+    controllerModels[i].visible = !usingHands && !controllers[i]?.userData?.isHand && !watchWorn && menuOpen;
   }
   for (let i = 0; i < controllerLines.length; i++) {
-    if (usingHands) {
+    if (usingHands || controllers[i]?.userData?.isHand) {
       // A mani nude: ZERO linee laser che escono dalle mani!
       controllerLines[i].visible = false;
       if (pointerDots[i]) pointerDots[i].visible = false;
       continue;
     }
-    const isLeft = controllerGrips[i]?.userData?.handedness === "left";
-    controllerLines[i].visible = !(watchWorn && isLeft);
-    controllerLines[i].material.opacity = watchWorn ? (menuOpen ? 0.55 : 0.22) : 0.65;
+    controllerLines[i].visible = true;
+    controllerLines[i].material.opacity = watchWorn ? (menuOpen ? 0.65 : 0.35) : 0.65;
   }
 }
 // Posizione definitiva calibrata sul polso sinistro (POS 7.4 confermata sul Quest 3)
@@ -2232,14 +2235,15 @@ const _handWristQuat = new THREE.Quaternion().setFromRotationMatrix(
 );
 
 function getLeftTrackedHand() {
+  if (!isHandTrackingActive()) return null;
   for (const h of hands) {
-    if (h.userData?.handedness === "left" && h.joints?.wrist) {
+    if (h.userData?.connected && h.userData?.handedness === "left" && h.joints?.wrist && h.joints.wrist.visible) {
       h.joints.wrist.getWorldPosition(_wTargetPos);
       if (_wTargetPos.lengthSq() > 1e-4) return h;
     }
   }
   for (const h of hands) {
-    if (h.joints?.wrist) {
+    if (h.userData?.connected && h.joints?.wrist && h.joints.wrist.visible) {
       h.joints.wrist.getWorldPosition(_wTargetPos);
       if (_wTargetPos.lengthSq() > 1e-4) return h;
     }
@@ -2299,7 +2303,25 @@ function updateHandAttachedWatch(dt) {
   if (watchDetachCooldown > 0) watchDetachCooldown = Math.max(0, watchDetachCooldown - safeDt);
   if (watchFlyAnim) return;
   const hand = getLeftTrackedHand();
-  if (!hand) return;
+  if (!hand) {
+    // Se hai ripreso in mano i controller mentre indossi l'orologio, riaggancialo al controller sinistro!
+    const leftGrip = getLeftGrip();
+    if (leftGrip) {
+      for (const e of placedAssets.values()) {
+        if (!e.def?.wearableWrist || !e.wornOnWrist) continue;
+        if (e.group.parent !== leftGrip) {
+          const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
+          leftGrip.add(e.group);
+          e.group.position.copy(_wristLocalPos);
+          e.group.quaternion.copy(_wristQuat);
+          e.group.scale.setScalar(wristScale);
+          if (e.wristOccluder) e.wristOccluder.visible = true;
+          e.wornOnHand = false;
+        }
+      }
+    }
+    return;
+  }
 
   for (const e of placedAssets.values()) {
     if (!e.def?.wearableWrist) continue;
@@ -2683,7 +2705,14 @@ for (let i = 0; i < 2; i++) {
   handModel.visible = false;
   hand.add(handModel);
   hand.addEventListener("connected", (e) => {
+    hand.userData.connected = true;
     hand.userData.handedness = e.data?.handedness || "";
+    updateControllerVisibility();
+  });
+  hand.addEventListener("disconnected", () => {
+    hand.userData.connected = false;
+    hand.userData.handedness = "";
+    updateControllerVisibility();
   });
   scene.add(hand);
   hands.push(hand);
