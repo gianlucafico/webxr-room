@@ -1,10 +1,12 @@
 import * as THREE from "three";
 
 // ============================================================================
-// Atmosfera Notte Compensata (velo 72% sul soggiorno luminoso + luci 3D a 130%)
-// + Mesh Additive Overlay ESATTA su Mesh_0 dell'Albero Koala (renderOrder 5,
-//   sopra il velo blu-notte, toneMapped: false -> ZERO viraggio al rosa,
-//   ZERO sbiadimento, rosso rubino e oro caldo puri incollati al 100% sulla mesh 3D!).
+// Atmosfera Notte Compensata (velo 72% sul soggiorno luminoso)
+// + Ordine di rendering WebGL perfetto SOPRA il velo notte (zero ingrigimento!):
+//   - renderOrder 2: nightDome (velo blu-notte 72% su stanza reale + resto stanza)
+//   - renderOrder 3: warmTreeOverlays (luce calda diffusa sui 7 Koala e rami, SOPRA il velo!)
+//   - renderOrder 4: Neve bianca luminosa
+//   - renderOrder 5: glowMesh (Stella oro puro + 19 Palline/Mele rosso rubino/oro, toneMapped: false!)
 // ============================================================================
 
 export function createNightAndTreeLights(scene, lights) {
@@ -17,7 +19,7 @@ export function createNightAndTreeLights(scene, lights) {
     depthWrite: false,
   });
   const nightDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 16, 12), nightMat);
-  nightDome.renderOrder = 2; // Sotto la neve (4) e sotto le luci dell'albero (5)!
+  nightDome.renderOrder = 2; // Sotto warmTreeOverlays (3), neve (4), stella/palline (5)!
   nightDome.frustumCulled = false;
   nightDome.visible = false;
   scene.add(nightDome);
@@ -41,7 +43,7 @@ export function createNightAndTreeLights(scene, lights) {
   let elapsed = 0;
   const _camPos = new THREE.Vector3();
 
-  let treeRig = null; // { root, glowMesh, glowMat, starLight, midWarmLight, koalaMats }
+  let treeRig = null; // { root, glowMesh, glowMat, warmMeshes, warmMats, starLight }
 
   function attachToTree(treeEntry) {
     const root = treeEntry?.variantRoots?.[0];
@@ -49,28 +51,48 @@ export function createNightAndTreeLights(scene, lights) {
     if (treeRig && treeRig.root === root) return;
 
     let primaryMesh = null;
-    const koalaMats = [];
-    const seenMats = new Set();
+    const warmMeshes = [];
+    const warmMats = [];
+    const meshList = [];
+
     root.traverse((obj) => {
       if (!obj.isMesh || !obj.visible) return;
       if (obj.material && obj.material.colorWrite === false) return;
+      if (obj.userData?.isNightOverlay) return;
+      meshList.push(obj);
       if (!primaryMesh || obj.name === "Mesh_0") primaryMesh = obj;
-      const matArr = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of matArr) {
-        if (m && m.map && !seenMats.has(m)) {
-          seenMats.add(m);
-          // Usa la propria texture (m.map) come emissiveMap calda per schiarire naturalmente
-          // koala e rami con la luce diffusa di stella/palline (mantenendo neri gli occhietti e le ombre!)
-          m.emissive = new THREE.Color(0xffcfa0);
-          m.emissiveMap = m.map;
-          m.emissiveIntensity = 0;
-          m.needsUpdate = true;
-          koalaMats.push(m);
-        }
-      }
     });
     if (!primaryMesh || !primaryMesh.geometry) return;
 
+    // 1) Overlay caldo diffuso SOPRA nightDome (renderOrder 3) sui 7 koala e sui rami dell'albero:
+    //    evita che il velo blu-notte (72%) ingrigisca i koala e dona loro il riflesso caldo di stella/palline!
+    for (const obj of meshList) {
+      const srcMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!srcMat || !srcMat.map) continue;
+      const isTreeBase = obj === primaryMesh;
+      const warmMat = new THREE.MeshBasicMaterial({
+        map: srcMat.map,
+        color: new THREE.Color(isTreeBase ? 0xffc88a : 0xffd6a6),
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -0.5,
+        polygonOffsetUnits: -0.5,
+        toneMapped: false,
+      });
+      const wm = new THREE.Mesh(obj.geometry, warmMat);
+      wm.userData.isNightOverlay = true;
+      wm.renderOrder = 3; // Disegnato DOPO nightDome (2) -> i koala NON diventano mai grigi!
+      wm.visible = false;
+      obj.add(wm);
+      warmMeshes.push(wm);
+      warmMats.push({ mat: warmMat, maxOpacity: isTreeBase ? 0.34 : 0.46 });
+    }
+
+    // 2) Stella oro puro + 19 Palline/Mele rosso rubino/oro SOPRA tutto (renderOrder 5)!
     if (!emissiveTex) {
       emissiveTex = texLoader.load("./assets/albero_koala_emissive.png?v=2");
       emissiveTex.flipY = false;
@@ -79,8 +101,6 @@ export function createNightAndTreeLights(scene, lights) {
       emissiveTex.magFilter = THREE.LinearFilter;
     }
 
-    // Clone esatto della geometria di Mesh_0 con AdditiveBlending + renderOrder 5 (SOPRA il velo notte!)
-    // + toneMapped: false -> i colori rosso rubino e oro restano VIVI e PURI al 100%, mai rosa/sbiaditi!
     const glowMat = new THREE.MeshBasicMaterial({
       map: emissiveTex,
       color: new THREE.Color(0xffffff),
@@ -90,26 +110,22 @@ export function createNightAndTreeLights(scene, lights) {
       depthWrite: false,
       depthTest: true,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: -1.5,
+      polygonOffsetUnits: -1.5,
       toneMapped: false,
     });
 
     const glowMesh = new THREE.Mesh(primaryMesh.geometry, glowMat);
-    glowMesh.renderOrder = 5; // Sopra nightDome (2) e neve (4)!
+    glowMesh.userData.isNightOverlay = true;
+    glowMesh.renderOrder = 5; // Sopra nightDome (2), koala warm (3) e neve (4)!
     glowMesh.visible = false;
     primaryMesh.add(glowMesh);
 
-    // 2 luci calde diffuse sull'albero: oro caldo dalla stella + ambra-rosso caldo dalle palline sui koala!
-    const starLight = new THREE.PointLight(0xffd26a, 0, 2.2, 1.4);
+    const starLight = new THREE.PointLight(0xffd26a, 0, 2.0, 1.4);
     starLight.position.set(0.0020, 0.4346, 0.16);
     root.add(starLight);
 
-    const midWarmLight = new THREE.PointLight(0xffaa6e, 0, 2.4, 1.4);
-    midWarmLight.position.set(0.0, -0.06, 0.34);
-    root.add(midWarmLight);
-
-    treeRig = { root, glowMesh, glowMat, starLight, midWarmLight, koalaMats };
+    treeRig = { root, glowMesh, glowMat, warmMeshes, warmMats, starLight };
   }
 
   function update(dt, active, camera, treeEntry) {
@@ -150,16 +166,19 @@ export function createNightAndTreeLights(scene, lights) {
 
     if (treeRig) {
       const s = nightLevel * nightLevel * (3 - 2 * nightLevel);
-      const pulse = 0.92 + 0.08 * Math.sin(elapsed * 2.2);
-      treeRig.glowMesh.visible = s > 0.005;
-      // Opacità calibrata (0.85) senza tone-mapping -> rosso rubino vivo e oro caldo puro (ZERO rosa/sbiadito!)
-      treeRig.glowMat.opacity = s * 0.85 * pulse;
-      treeRig.starLight.intensity = s * 1.55 * pulse;
-      treeRig.midWarmLight.intensity = s * 2.15 * (0.94 + 0.06 * Math.cos(elapsed * 1.8));
-      // Luce calda diffusa naturale sui 7 koala e sui rami (mantenendo intatti i contrasti e i neri!)
-      for (let i = 0; i < treeRig.koalaMats.length; i++) {
-        treeRig.koalaMats[i].emissiveIntensity = s * 0.52 * pulse;
+      const pulse = 0.93 + 0.07 * Math.sin(elapsed * 2.2);
+      const vis = s > 0.005;
+
+      // 1) Calda luce natalizia diffusa sui 7 Koala e sui rami (sopra il velo notte -> mai grigi!)
+      for (let i = 0; i < treeRig.warmMeshes.length; i++) {
+        treeRig.warmMeshes[i].visible = vis;
+        treeRig.warmMats[i].mat.opacity = s * treeRig.warmMats[i].maxOpacity * pulse;
       }
+
+      // 2) Stella oro puro + 19 Palline/Mele rosso rubino e oro vivo
+      treeRig.glowMesh.visible = vis;
+      treeRig.glowMat.opacity = s * 0.88 * pulse;
+      treeRig.starLight.intensity = s * 1.15 * pulse;
     }
   }
 
