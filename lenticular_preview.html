@@ -72,7 +72,7 @@
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-    import { createLenticularFrame } from "./lenticular.js?v=2";
+    import { createLenticularFrame } from "./lenticular.js?v=3";
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 50);
@@ -115,8 +115,8 @@
         "./assets/lenticular/depth_3.png?v=1",
         "./assets/lenticular/depth_4.png?v=1",
       ],
-      parallax: 0.068,
-      maxAngle: 0.52,
+      parallax: 0.058,
+      maxAngle: 0.68,
       metallic: 0.85,
     });
     scene.add(lenticular.root);

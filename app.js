@@ -6,7 +6,7 @@ import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFa
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=4";
-import { createLenticularFrame } from "./lenticular.js?v=2";
+import { createLenticularFrame } from "./lenticular.js?v=3";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)

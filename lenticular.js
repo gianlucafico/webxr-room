@@ -43,81 +43,72 @@ const FRAGMENT_SHADER = /* glsl */ `
     return texture2D(uTex3, uv);
   }
 
-  float sampleDepth(int idx, vec2 uv) {
+  float rawDepth(int idx, vec2 uv) {
     if (idx == 0) return texture2D(uDepth0, uv).r;
     if (idx == 1) return texture2D(uDepth1, uv).r;
     if (idx == 2) return texture2D(uDepth2, uv).r;
     return texture2D(uDepth3, uv).r;
   }
 
-  // High-precision 12-step Parallax Occlusion Mapping + binary refinement
-  // Centered around depth ~0.42 so background recedes INTO the frame while the subject pops OUT!
+  // Smooth 5-tap depth filter eliminates vertical cliff-stretching stripes around subject borders!
+  float smoothDepth(int idx, vec2 uv) {
+    vec2 o = vec2(0.008, 0.006);
+    float d = rawDepth(idx, uv) * 0.40;
+    d += rawDepth(idx, clamp(uv + vec2( o.x, 0.0), 0.003, 0.997)) * 0.15;
+    d += rawDepth(idx, clamp(uv + vec2(-o.x, 0.0), 0.003, 0.997)) * 0.15;
+    d += rawDepth(idx, clamp(uv + vec2(0.0,  o.y), 0.003, 0.997)) * 0.15;
+    d += rawDepth(idx, clamp(uv + vec2(0.0, -o.y), 0.003, 0.997)) * 0.15;
+    return d;
+  }
+
+  // Clean iterative 3D parallax (4-pass fixed-point refinement on smoothed depth -> deep 3D, zero vertical stripes!)
   vec3 sampleWithParallax(int idx, vec2 uv, vec3 viewDir) {
-    const float STEPS = 12.0;
-    float layerStep = 1.0 / STEPS;
+    vec2 viewXY = clamp(viewDir.xy / max(abs(viewDir.z), 0.50), vec2(-1.15), vec2(1.15));
+    vec2 shiftScale = viewXY * uParallax;
 
-    // Limit extreme grazing angles so edges never tear
-    vec2 viewXY = clamp(viewDir.xy / max(abs(viewDir.z), 0.42), vec2(-1.4), vec2(1.4));
-    vec2 totalShift = viewXY * uParallax;
-
-    // Start shifted forward slightly (pop-out plane at depth=1.0 -> +0.42 offset)
-    vec2 startUV = uv + totalShift * 0.42;
-    vec2 deltaUV = totalShift / STEPS;
-
-    vec2 curUV = startUV;
-    float curLayer = 0.0;
-    float curMap = 1.0 - sampleDepth(idx, clamp(curUV, 0.003, 0.997));
-
-    for (int i = 0; i < 12; i++) {
-      if (curLayer >= curMap) break;
-      curUV -= deltaUV;
-      curLayer += layerStep;
-      curMap = 1.0 - sampleDepth(idx, clamp(curUV, 0.003, 0.997));
+    vec2 pUV = uv;
+    for (int i = 0; i < 4; i++) {
+      float d = smoothDepth(idx, clamp(pUV, 0.004, 0.996));
+      // Centered around 0.45: background sinks INTO the frame, subject pops OUT toward viewer!
+      pUV = uv - shiftScale * (d - 0.45);
     }
 
-    // 4-step binary search between curUV and previous step for razor-sharp 3D silhouettes
-    vec2 loUV = curUV + deltaUV;
-    vec2 hiUV = curUV;
-    float loLayer = curLayer - layerStep;
-    float hiLayer = curLayer;
-
-    for (int j = 0; j < 4; j++) {
-      vec2 midUV = 0.5 * (loUV + hiUV);
-      float midLayer = 0.5 * (loLayer + hiLayer);
-      float midMap = 1.0 - sampleDepth(idx, clamp(midUV, 0.003, 0.997));
-      if (midLayer < midMap) {
-        loUV = midUV;
-        loLayer = midLayer;
-      } else {
-        hiUV = midUV;
-        hiLayer = midLayer;
-      }
-    }
-
-    vec2 finalUV = clamp(0.5 * (loUV + hiUV), 0.003, 0.997);
-    return sampleColor(idx, finalUV).rgb;
+    return sampleColor(idx, clamp(pUV, 0.004, 0.996)).rgb;
   }
 
   void main() {
     vec3 viewDir = normalize(vLocalCam - vLocalPos);
 
-    // Horizontal viewing angle in [-1, 1]
+    // Wide horizontal viewing arc [-1, 1] mapped to 4 spacious equal zones [0..1]:
+    // [0.00..0.25] = Foto 1 | [0.25..0.50] = Foto 2 | [0.50..0.75] = Foto 3 | [0.75..1.00] = Foto 4
     float angle = clamp(viewDir.x / max(uMaxAngle, 0.1), -1.0, 1.0);
+    float u = angle * 0.5 + 0.5;
 
-    // Map angle [-1, 1] across 4 photos [0, 3] with clean plateau per photo (zero ribbed moire!)
-    float t = (angle * 0.5 + 0.5) * 3.0;
-    int idxA = int(floor(clamp(t, 0.0, 2.999)));
-    int idxB = min(idxA + 1, 3);
-    float fracT = t - float(idxA);
+    // Narrow, clean crossfade ONLY right at the 3 boundaries (0.25, 0.50, 0.75) ->
+    // ~80% of each zone shows a 100% pure, crystal-clear single photo with ZERO ambiguity!
+    float trans = 0.038;
+    float w1 = smoothstep(0.25 - trans, 0.25 + trans, u);
+    float w2 = smoothstep(0.50 - trans, 0.50 + trans, u);
+    float w3 = smoothstep(0.75 - trans, 0.75 + trans, u);
 
-    // Clean smooth transition (crisp single image in the middle of each zone, smooth glide between poses)
-    float blend = smoothstep(0.24, 0.76, fracT);
+    vec3 baseCol;
+    if (u < 0.25 - trans) {
+      baseCol = sampleWithParallax(0, vUv, viewDir);
+    } else if (u < 0.25 + trans) {
+      baseCol = mix(sampleWithParallax(0, vUv, viewDir), sampleWithParallax(1, vUv, viewDir), w1);
+    } else if (u < 0.50 - trans) {
+      baseCol = sampleWithParallax(1, vUv, viewDir);
+    } else if (u < 0.50 + trans) {
+      baseCol = mix(sampleWithParallax(1, vUv, viewDir), sampleWithParallax(2, vUv, viewDir), w2);
+    } else if (u < 0.75 - trans) {
+      baseCol = sampleWithParallax(2, vUv, viewDir);
+    } else if (u < 0.75 + trans) {
+      baseCol = mix(sampleWithParallax(2, vUv, viewDir), sampleWithParallax(3, vUv, viewDir), w3);
+    } else {
+      baseCol = sampleWithParallax(3, vUv, viewDir);
+    }
 
-    vec3 colA = sampleWithParallax(idxA, vUv, viewDir);
-    vec3 colB = sampleWithParallax(idxB, vUv, viewDir);
-    vec3 baseCol = mix(colA, colB, blend);
-
-    // Smooth metallic HD-print sheen (no ridges/stripes, crystal clear in VR!)
+    // Smooth metallic HD-print sheen (zero vertical lines/ribbing, crisp in VR!)
     vec3 normal = vec3(0.0, 0.0, 1.0);
     vec3 lightDir = normalize(vec3(0.35, 0.55, 0.90));
     vec3 halfVec = normalize(lightDir + viewDir);
@@ -125,20 +116,20 @@ const FRAGMENT_SHADER = /* glsl */ `
     float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.8);
 
     vec3 outCol = baseCol;
-    outCol += vec3(0.95, 0.97, 1.0) * smoothSpec * 0.10 * uMetallic;
-    outCol += vec3(0.85, 0.90, 0.98) * fresnel * 0.08 * uMetallic;
+    outCol += vec3(0.95, 0.97, 1.0) * smoothSpec * 0.09 * uMetallic;
+    outCol += vec3(0.85, 0.90, 0.98) * fresnel * 0.07 * uMetallic;
 
     // Subtle soft shadow near inner frame edge
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.022), vUv) * smoothstep(vec2(1.0), vec2(0.978), vUv);
-    outCol *= mix(0.80, 1.0, edge.x * edge.y);
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.020), vUv) * smoothstep(vec2(1.0), vec2(0.980), vUv);
+    outCol *= mix(0.82, 1.0, edge.x * edge.y);
 
     gl_FragColor = vec4(outCol, 1.0);
   }
 `;
 
 /**
- * Builds a metallic-framed 3D lenticular picture that switches smoothly between 4 photos
- * with deep per-eye stereo 3D parallax and zero aliasing/ribbing.
+ * Builds a metallic-framed 3D lenticular picture with 4 wide, unambiguous viewing zones
+ * and smooth per-eye stereo 3D depth parallax (zero vertical stripes or moire).
  */
 export function createLenticularFrame(cfg) {
   const root = new THREE.Group();
@@ -217,8 +208,8 @@ export function createLenticularFrame(cfg) {
     uDepth1: { value: loadTex(depths[1] || depths[0], false) },
     uDepth2: { value: loadTex(depths[2] || depths[0], false) },
     uDepth3: { value: loadTex(depths[3] || depths[0], false) },
-    uParallax: { value: cfg.parallax ?? 0.068 },
-    uMaxAngle: { value: cfg.maxAngle ?? 0.52 },
+    uParallax: { value: cfg.parallax ?? 0.058 },
+    uMaxAngle: { value: cfg.maxAngle ?? 0.68 },
     uMetallic: { value: cfg.metallic ?? 0.85 },
     uTime: { value: 0 },
   };

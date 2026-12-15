@@ -38,8 +38,8 @@
         "./assets/lenticular/depth_3.png?v=1",
         "./assets/lenticular/depth_4.png?v=1"
       ],
-      "parallax": 0.068,
-      "maxAngle": 0.52,
+      "parallax": 0.058,
+      "maxAngle": 0.68,
       "metallic": 0.85
     }
   }
