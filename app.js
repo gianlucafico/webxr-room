@@ -2639,10 +2639,17 @@ for (let i = 0; i < 2; i++) {
   controllerGrips.push(grip);
   controller.addEventListener("connected", (e) => {
     grip.userData.handedness = e.data?.handedness || "";
+    controller.userData.isHand = Boolean(e.data?.hand);
+    updateControllerVisibility();
+  });
+  controller.addEventListener("disconnected", () => {
+    controller.userData.isHand = false;
+    endGrab(controller);
     updateControllerVisibility();
   });
 
   controller.addEventListener("selectstart", () => {
+    if (controller.userData.isHand || isHandTrackingActive()) return;
     tempMatrix.identity().extractRotation(controller.matrixWorld);
     raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
     raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
@@ -2655,6 +2662,7 @@ for (let i = 0; i < 2; i++) {
 
   // Tasto Grip (Squeeze) sui controller Quest: afferra l'oggetto puntato oppure libreria/libro!
   controller.addEventListener("squeezestart", () => {
+    if (controller.userData.isHand || isHandTrackingActive()) return;
     tempMatrix.identity().extractRotation(controller.matrixWorld);
     raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
     raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
@@ -2746,156 +2754,18 @@ function findGrabTargetAt(pos) {
 }
 
 function updateHandGestures(dt) {
-  const pA = new THREE.Vector3();
-  const pB = new THREE.Vector3();
+  // A mani nude disabilitiamo completamente spostamento, rotazione e zoom sugli oggetti della stanza:
+  // le mani interagiscono SOLO con l'orologio da polso (aggancio automatico per prossimità in
+  // updateHandAttachedWatch, e tocco col dito indice sull'orologio indossato per toglierlo).
+  handGrab = null;
+  handPinch[0].active = false;
+  handPinch[1].active = false;
 
-  for (let i = 0; i < 2; i++) {
-    const hand = hands[i];
-    const thumb = hand.joints && hand.joints["thumb-tip"];
-    const index = hand.joints && hand.joints["index-finger-tip"];
-    if (!thumb || !index) { handPinch[i].active = false; continue; }
-    thumb.getWorldPosition(pA);
-    index.getWorldPosition(pB);
-    if (pA.lengthSq() === 0 || pB.lengthSq() === 0) { handPinch[i].active = false; continue; }
-
-    const d = pA.distanceTo(pB);
-    handPinch[i].pos.copy(pA).add(pB).multiplyScalar(0.5);
-    if (!handPinch[i].active && d < 0.032) handPinch[i].active = true;
-    else if (handPinch[i].active && d > 0.052) handPinch[i].active = false;
-  }
-
-  const p0 = handPinch[0].active;
-  const p1 = handPinch[1].active;
-
-  if (p0 && p1) {
-    // 2 mani che pizzicano: RUOTA e SCALA l'oggetto afferrato o selezionato!
-    const key = handGrab ? handGrab.key : (selectedAssetId && placedAssets.has(selectedAssetId) ? `asset:${selectedAssetId}` : null);
-    const grp = key ? getGroupByKey(key) : null;
-    if (grp) {
-      const dx = handPinch[1].pos.x - handPinch[0].pos.x;
-      const dz = handPinch[1].pos.z - handPinch[0].pos.z;
-      const curAngle = Math.atan2(dz, dx);
-      const curDist = Math.max(handPinch[0].pos.distanceTo(handPinch[1].pos), 0.05);
-
-      if (!handGrab || !handGrab.twoHand || handGrab.key !== key) {
-        if (key.startsWith("asset:")) selectedAssetId = key.slice(6);
-        const entry = key.startsWith("asset:") ? placedAssets.get(key.slice(6)) : null;
-        handGrab = {
-          key,
-          group: grp,
-          twoHand: true,
-          startAngle: curAngle,
-          startDist: curDist,
-          startRotY: grp.rotation.y,
-          startScale: entry ? entry.scaleFactor : 1.0,
-        };
-        statusText.textContent = "Modalita' 2 mani: ruota e scala!";
-      } else {
-        grp.rotation.y = handGrab.startRotY - (curAngle - handGrab.startAngle);
-        if (key.startsWith("asset:")) {
-          const entry = placedAssets.get(key.slice(6));
-          if (entry) {
-            entry.scaleFactor = Math.max(0.25, Math.min(4.0, handGrab.startScale * (curDist / handGrab.startDist)));
-            grp.scale.setScalar(entry.baseScale * entry.scaleFactor);
-          }
-        }
-      }
-    }
-    return;
-  }
-
-  if (p0 || p1) {
-    // 1 mano che pizzica: SPOSTA l'oggetto vicino (o selezionato)
-    const idx = p0 ? 0 : 1;
-    const pos = handPinch[idx].pos;
-    if (!handGrab || handGrab.twoHand || handGrab.handIdx !== idx) {
-      const hitKey = findGrabTargetAt(pos) || (handGrab ? handGrab.key : null);
-      if (hitKey) {
-        // Se l'orologio è GIÀ al polso e lo pizzichi, lo togli dal polso;
-        // se è libero sul tavolo, lo PRENDI IN MANO per guardarlo e si attacca solo quando lo avvicini al polso sinistro!
-        let watchEntry = null;
-        if (hitKey.startsWith("asset:")) {
-          const aid = hitKey.slice(6);
-          const candidate = placedAssets.get(aid);
-          if (candidate?.def?.wearableWrist) {
-            if (candidate.wornOnWrist) {
-              if (touchCooldown <= 0) {
-                toggleWearWristWatch(aid);
-                touchCooldown = 0.85;
-              }
-              return;
-            }
-            watchEntry = candidate;
-            if (!watchEntry.homePos) {
-              watchEntry.homePos = watchEntry.group.position.clone();
-              watchEntry.homeRotY = watchEntry.group.rotation.y;
-              watchEntry.homeScale = watchEntry.group.scale.clone();
-            }
-          }
-        }
-        const grp = getGroupByKey(hitKey);
-        if (grp) {
-          if (hitKey.startsWith("asset:")) selectedAssetId = hitKey.slice(6);
-          const handWrist = hands[idx]?.joints?.wrist || null;
-          const startHandQ = new THREE.Quaternion();
-          if (handWrist) handWrist.getWorldQuaternion(startHandQ);
-          handGrab = {
-            key: hitKey,
-            group: grp,
-            handIdx: idx,
-            twoHand: false,
-            offset: grp.position.clone().sub(pos),
-            isWatch: Boolean(watchEntry),
-            watchId: watchEntry ? watchEntry.def.id : null,
-            startHandQInv: startHandQ.clone().invert(),
-            startGroupQ: grp.quaternion.clone(),
-          };
-          statusText.textContent = watchEntry
-            ? "⌚ Guardalo in mano — avvicinalo al polso sinistro per indossarlo!"
-            : "Spostamento a 1 mano attivo...";
-        }
-      }
-    } else {
-      handGrab.group.position.copy(pos).add(handGrab.offset);
-      // Se stai tenendo in mano l'orologio, ruota con la tua mano per guardarlo bene e controlla lo snap al polso sinistro!
-      if (handGrab.isWatch && handGrab.watchId) {
-        const handWrist = hands[idx]?.joints?.wrist;
-        if (handWrist) {
-          const curHandQ = new THREE.Quaternion();
-          handWrist.getWorldQuaternion(curHandQ);
-          handGrab.group.quaternion.copy(curHandQ).multiply(handGrab.startHandQInv).multiply(handGrab.startGroupQ);
-        }
-        const leftHand = getLeftTrackedHand();
-        if (leftHand && hands[idx] !== leftHand && computeStableHandWatchPose(leftHand, _stablePos, _stableQuat)) {
-          if (handGrab.group.position.distanceTo(_stablePos) < 0.135) {
-            const wid = handGrab.watchId;
-            handGrab = null;
-            touchCooldown = 1.0;
-            toggleWearWristWatch(wid, 0.35); // Snap magnetico morbido sul polso -> e da qui parte la sorpresa!
-            return;
-          }
-        }
-      }
-    }
-    return;
-  }
-
-  // Nessuna mano sta pizzicando: se c'era un grab attivo, aggancia al muro/tavolo se vicino e salva!
-  if (handGrab) {
-    const key = handGrab.key;
-    const grp = handGrab.group;
-    handGrab = null;
-    snapToRoomSurface(grp, key);
-    if (key.startsWith("asset:")) saveAssetPose(key.slice(6));
-    else saveLayout(key);
-    return;
-  }
-
-  // Altrimenti controlla tap col dito indice su bottoni / pagine libro
   if (touchCooldown > 0) {
     touchCooldown -= dt;
     return;
   }
+
   for (const hand of hands) {
     const tip = hand.joints && hand.joints["index-finger-tip"];
     if (!tip) continue;
@@ -2906,15 +2776,13 @@ function updateHandGestures(dt) {
     const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
     const box = new THREE.Box3();
     for (const target of activeTargets) {
-      const act = target.userData?.action;
-      // Permette il tap col dito sui quadri magici (altFile/altFiles), sull'orologio-interruttore e sull'orologio da polso SOLO se già indossato (per toglierlo)!
-      const targetEntry = act === "grabAsset" ? placedAssets.get(target.userData.assetId) : null;
-      const isWornWatchTap = Boolean(targetEntry?.def?.wearableWrist && targetEntry?.wornOnWrist);
-      if (act === "grabAsset" && target.userData.assetId !== "orologio" && !hasAssetVariants(targetEntry?.def) && !isWornWatchTap) continue;
+      if (target.userData?.action !== "grabAsset") continue;
+      const targetEntry = placedAssets.get(target.userData.assetId);
+      if (!targetEntry?.def?.wearableWrist || !targetEntry?.wornOnWrist) continue;
       box.setFromObject(target).expandByScalar(0.022);
       if (box.containsPoint(pos)) {
         handleAction(target);
-        touchCooldown = 0.55;
+        touchCooldown = 0.85;
         return;
       }
     }
