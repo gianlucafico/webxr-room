@@ -2,13 +2,12 @@ import * as THREE from "three";
 
 // ============================================================================
 // Atmosfera Notte Compensata (velo 72% sul soggiorno luminoso + luci 3D a 130%)
-// + Emissive Map 3D ESATTA sulla mesh dell'Albero Koala (Mesh_0):
-//   si accendono DALL'INTERNO solo la Stella 3D vera e le 19 Palline/Mele 3D vere,
-//   aderenti al 100% alla geometria da ogni angolazione (zero lucette galleggianti!).
+// + Mesh Additive Overlay ESATTA su Mesh_0 dell'Albero Koala (renderOrder 5,
+//   sopra il velo blu-notte, toneMapped: false -> ZERO viraggio al rosa,
+//   ZERO sbiadimento, rosso rubino e oro caldo puri incollati al 100% sulla mesh 3D!).
 // ============================================================================
 
 export function createNightAndTreeLights(scene, lights) {
-  // 1) Velo Blu-Notte (72% per scurire bene anche un soggiorno molto luminoso!)
   const nightMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(0x040818),
     transparent: true,
@@ -18,7 +17,7 @@ export function createNightAndTreeLights(scene, lights) {
     depthWrite: false,
   });
   const nightDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 16, 12), nightMat);
-  nightDome.renderOrder = 2; // Sotto la neve (renderOrder 4)!
+  nightDome.renderOrder = 2; // Sotto la neve (4) e sotto le luci dell'albero (5)!
   nightDome.frustumCulled = false;
   nightDome.visible = false;
   scene.add(nightDome);
@@ -42,43 +41,55 @@ export function createNightAndTreeLights(scene, lights) {
   let elapsed = 0;
   const _camPos = new THREE.Vector3();
 
-  let treeRig = null; // { root, treeMat, starLight }
+  let treeRig = null; // { root, glowMesh, glowMat, starLight }
 
   function attachToTree(treeEntry) {
     const root = treeEntry?.variantRoots?.[0];
     if (!root) return;
     if (treeRig && treeRig.root === root) return;
 
-    // Trova la mesh principale dell'albero (Mesh_0, che contiene stella e tutte le palline/mele!)
     let primaryMesh = null;
     root.traverse((obj) => {
       if (!obj.isMesh || !obj.visible) return;
       if (obj.material && obj.material.colorWrite === false) return;
       if (!primaryMesh || obj.name === "Mesh_0") primaryMesh = obj;
     });
-    if (!primaryMesh || !primaryMesh.material) return;
+    if (!primaryMesh || !primaryMesh.geometry) return;
 
     if (!emissiveTex) {
-      emissiveTex = texLoader.load("./assets/albero_koala_emissive.png?v=1");
-      // Fondamentale per glTF: le UV della mesh usano flipY = false!
+      emissiveTex = texLoader.load("./assets/albero_koala_emissive.png?v=2");
       emissiveTex.flipY = false;
       emissiveTex.colorSpace = THREE.SRGBColorSpace;
       emissiveTex.minFilter = THREE.LinearMipmapLinearFilter;
       emissiveTex.magFilter = THREE.LinearFilter;
     }
 
-    const treeMat = primaryMesh.material;
-    treeMat.emissive = new THREE.Color(0xffffff);
-    treeMat.emissiveMap = emissiveTex;
-    treeMat.emissiveIntensity = 0;
-    treeMat.needsUpdate = true;
+    // Clone esatto della geometria di Mesh_0 con AdditiveBlending + renderOrder 5 (SOPRA il velo notte!)
+    // + toneMapped: false -> i colori rosso rubino e oro restano VIVI e PURI al 100%, mai rosa/sbiaditi!
+    const glowMat = new THREE.MeshBasicMaterial({
+      map: emissiveTex,
+      color: new THREE.Color(0xffffff),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      toneMapped: false,
+    });
 
-    // Morbida luce calda localizzata vicino alla stella in cima
-    const starLight = new THREE.PointLight(0xffd778, 0, 1.8, 1.5);
+    const glowMesh = new THREE.Mesh(primaryMesh.geometry, glowMat);
+    glowMesh.renderOrder = 5; // Sopra nightDome (2) e neve (4)!
+    glowMesh.visible = false;
+    primaryMesh.add(glowMesh);
+
+    const starLight = new THREE.PointLight(0xffd26a, 0, 1.8, 1.5);
     starLight.position.set(0.0020, 0.4346, 0.08);
     root.add(starLight);
 
-    treeRig = { root, treeMat, starLight };
+    treeRig = { root, glowMesh, glowMat, starLight };
   }
 
   function update(dt, active, camera, treeEntry) {
@@ -92,7 +103,6 @@ export function createNightAndTreeLights(scene, lights) {
 
     if (treeEntry) attachToTree(treeEntry);
 
-    // 1) Soggiorno più buio (velo 72%) + compensazione luci 3D a ~130% così gli oggetti virtuali restano leggibili!
     const isNight = nightLevel > 0.002;
     nightDome.visible = isNight;
     if (isNight && camera) {
@@ -118,12 +128,13 @@ export function createNightAndTreeLights(scene, lights) {
       lights.rimLight.intensity = orig.rimIntensity;
     }
 
-    // 2) Accensione DALL'INTERNO della Stella 3D e delle 19 Palline/Mele 3D vere!
     if (treeRig) {
       const s = nightLevel * nightLevel * (3 - 2 * nightLevel);
-      const pulse = 0.90 + 0.10 * Math.sin(elapsed * 2.3);
-      treeRig.treeMat.emissiveIntensity = s * 3.6 * pulse;
-      treeRig.starLight.intensity = s * 0.85 * pulse;
+      const pulse = 0.92 + 0.08 * Math.sin(elapsed * 2.2);
+      treeRig.glowMesh.visible = s > 0.005;
+      // Opacità calibrata (0.85) senza tone-mapping -> rosso rubino vivo e oro caldo puro (ZERO rosa/sbiadito!)
+      treeRig.glowMat.opacity = s * 0.85 * pulse;
+      treeRig.starLight.intensity = s * 0.80 * pulse;
     }
   }
 
