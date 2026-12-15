@@ -2159,21 +2159,35 @@ const controllerGrips = [];
 const controllerModels = [];
 const controllerLines = [];
 
+function isHandTrackingActive() {
+  for (const h of hands) {
+    if (h.joints?.wrist) {
+      h.joints.wrist.getWorldPosition(_wTargetPos);
+      if (_wTargetPos.lengthSq() > 1e-4) return true;
+    }
+  }
+  return false;
+}
+
 function updateControllerVisibility() {
   let watchWorn = false;
   for (const e of placedAssets.values()) {
     if (e.def?.wearableWrist && e.wornOnWrist) { watchWorn = true; break; }
   }
   const menuOpen = catalogGroup.visible;
+  const usingHands = isHandTrackingActive();
+
   for (let i = 0; i < controllerModels.length; i++) {
-    // Nascondi sempre i modelli 3D virtuali dei controller in Passthrough quando hai l'orologio al polso
-    // (o quando il menu è chiuso), così vedi solo il tuo polso reale con l'orologio!
-    controllerModels[i].visible = !watchWorn && menuOpen;
+    controllerModels[i].visible = !usingHands && !watchWorn && menuOpen;
   }
   for (let i = 0; i < controllerLines.length; i++) {
+    if (usingHands) {
+      // A mani nude: ZERO linee laser che escono dalle mani!
+      controllerLines[i].visible = false;
+      if (pointerDots[i]) pointerDots[i].visible = false;
+      continue;
+    }
     const isLeft = controllerGrips[i]?.userData?.handedness === "left";
-    // Con l'orologio al polso sinistro spegni del tutto il laser sinistro (zero raggi che escono dal polso!)
-    // e rendi super discreto il puntatore destro così puoi ancora cliccare i quadri o togliere l'orologio.
     controllerLines[i].visible = !(watchWorn && isLeft);
     controllerLines[i].material.opacity = watchWorn ? (menuOpen ? 0.55 : 0.22) : 0.65;
   }
