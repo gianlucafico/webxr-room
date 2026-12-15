@@ -60,11 +60,10 @@
   <div id="ui">
     <div class="card">
       <h1>✨ Quadro Lenticolare Metallico 3D</h1>
-      <p>Trascina o muoviti lateralmente per vedere il cambio delle 4 foto, le micro-lamelle metalliche e il rilievo 3D.</p>
+      <p>Trascina o muoviti lateralmente per vedere il cambio fluido delle 4 foto con rilievo 3D profondo (senza zigrinature).</p>
       <div class="controls">
-        <label>Effetto Metallico <input id="r-metal" type="range" min="0" max="1.8" step="0.05" value="1.05" /></label>
-        <label>Profondità 3D <input id="r-depth" type="range" min="0" max="0.06" step="0.002" value="0.032" /></label>
-        <label>Micro-lenti <input id="r-lens" type="range" min="40" max="260" step="5" value="150" /></label>
+        <label>Lucentezza Metallica <input id="r-metal" type="range" min="0" max="1.8" step="0.05" value="0.85" /></label>
+        <label>Profondità 3D <input id="r-depth" type="range" min="0" max="0.11" step="0.002" value="0.068" /></label>
       </div>
       <a class="back-link" href="./index.html">← Torna alla Stanza Quest 3</a>
     </div>
@@ -73,7 +72,7 @@
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-    import { createLenticularFrame } from "./lenticular.js?v=1";
+    import { createLenticularFrame } from "./lenticular.js?v=2";
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 50);
@@ -116,10 +115,9 @@
         "./assets/lenticular/depth_3.png?v=1",
         "./assets/lenticular/depth_4.png?v=1",
       ],
-      lensCount: 150,
-      parallax: 0.032,
+      parallax: 0.068,
       maxAngle: 0.52,
-      metallic: 1.05,
+      metallic: 0.85,
     });
     scene.add(lenticular.root);
 
@@ -128,9 +126,6 @@
     });
     document.getElementById("r-depth").addEventListener("input", (e) => {
       lenticular.uniforms.uParallax.value = parseFloat(e.target.value);
-    });
-    document.getElementById("r-lens").addEventListener("input", (e) => {
-      lenticular.uniforms.uLensCount.value = parseFloat(e.target.value);
     });
 
     window.addEventListener("resize", () => {

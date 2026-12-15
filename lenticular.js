@@ -27,7 +27,6 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uDepth2;
   uniform sampler2D uDepth3;
 
-  uniform float uLensCount;
   uniform float uParallax;
   uniform float uMaxAngle;
   uniform float uMetallic;
@@ -51,32 +50,52 @@ const FRAGMENT_SHADER = /* glsl */ `
     return texture2D(uDepth3, uv).r;
   }
 
-  // 6-step parallax relief mapping in local space
+  // High-precision 12-step Parallax Occlusion Mapping + binary refinement
+  // Centered around depth ~0.42 so background recedes INTO the frame while the subject pops OUT!
   vec3 sampleWithParallax(int idx, vec2 uv, vec3 viewDir) {
-    float steps = 6.0;
-    float layerDepth = 1.0 / steps;
-    vec2 P = (viewDir.xy / max(abs(viewDir.z), 0.35)) * uParallax;
-    vec2 deltaUV = P / steps;
+    const float STEPS = 12.0;
+    float layerStep = 1.0 / STEPS;
 
-    vec2 curUV = uv;
-    float curDepthMap = 1.0 - sampleDepth(idx, clamp(curUV, 0.002, 0.998));
+    // Limit extreme grazing angles so edges never tear
+    vec2 viewXY = clamp(viewDir.xy / max(abs(viewDir.z), 0.42), vec2(-1.4), vec2(1.4));
+    vec2 totalShift = viewXY * uParallax;
+
+    // Start shifted forward slightly (pop-out plane at depth=1.0 -> +0.42 offset)
+    vec2 startUV = uv + totalShift * 0.42;
+    vec2 deltaUV = totalShift / STEPS;
+
+    vec2 curUV = startUV;
     float curLayer = 0.0;
+    float curMap = 1.0 - sampleDepth(idx, clamp(curUV, 0.003, 0.997));
 
-    for (int i = 0; i < 6; i++) {
-      if (curLayer >= curDepthMap) break;
+    for (int i = 0; i < 12; i++) {
+      if (curLayer >= curMap) break;
       curUV -= deltaUV;
-      curDepthMap = 1.0 - sampleDepth(idx, clamp(curUV, 0.002, 0.998));
-      curLayer += layerDepth;
+      curLayer += layerStep;
+      curMap = 1.0 - sampleDepth(idx, clamp(curUV, 0.003, 0.997));
     }
 
-    // Smooth interpolation between last two steps
-    vec2 prevUV = curUV + deltaUV;
-    float afterDepth = curDepthMap - curLayer;
-    float beforeDepth = (1.0 - sampleDepth(idx, clamp(prevUV, 0.002, 0.998))) - curLayer + layerDepth;
-    float w = clamp(afterDepth / min(afterDepth - beforeDepth, -0.0001), 0.0, 1.0);
-    vec2 finalUV = mix(curUV, prevUV, w);
+    // 4-step binary search between curUV and previous step for razor-sharp 3D silhouettes
+    vec2 loUV = curUV + deltaUV;
+    vec2 hiUV = curUV;
+    float loLayer = curLayer - layerStep;
+    float hiLayer = curLayer;
 
-    return sampleColor(idx, clamp(finalUV, 0.002, 0.998)).rgb;
+    for (int j = 0; j < 4; j++) {
+      vec2 midUV = 0.5 * (loUV + hiUV);
+      float midLayer = 0.5 * (loLayer + hiLayer);
+      float midMap = 1.0 - sampleDepth(idx, clamp(midUV, 0.003, 0.997));
+      if (midLayer < midMap) {
+        loUV = midUV;
+        loLayer = midLayer;
+      } else {
+        hiUV = midUV;
+        hiLayer = midLayer;
+      }
+    }
+
+    vec2 finalUV = clamp(0.5 * (loUV + hiUV), 0.003, 0.997);
+    return sampleColor(idx, finalUV).rgb;
   }
 
   void main() {
@@ -85,57 +104,41 @@ const FRAGMENT_SHADER = /* glsl */ `
     // Horizontal viewing angle in [-1, 1]
     float angle = clamp(viewDir.x / max(uMaxAngle, 0.1), -1.0, 1.0);
 
-    // Map angle [-1, 1] across 4 photos [0, 3]
+    // Map angle [-1, 1] across 4 photos [0, 3] with clean plateau per photo (zero ribbed moire!)
     float t = (angle * 0.5 + 0.5) * 3.0;
     int idxA = int(floor(clamp(t, 0.0, 2.999)));
     int idxB = min(idxA + 1, 3);
     float fracT = t - float(idxA);
 
-    // Lenticular micro-rib pattern (vertical cylindrical lenses)
-    float lensPhase = fract(vUv.x * uLensCount);
-    // Crisp lenticular strip transition + subtle cross-blend so it feels alive
-    float ribMask = smoothstep(fracT - 0.14, fracT + 0.14, lensPhase);
-    float blend = mix(smoothstep(0.18, 0.82, fracT), 1.0 - ribMask, 0.65);
+    // Clean smooth transition (crisp single image in the middle of each zone, smooth glide between poses)
+    float blend = smoothstep(0.24, 0.76, fracT);
 
     vec3 colA = sampleWithParallax(idxA, vUv, viewDir);
     vec3 colB = sampleWithParallax(idxB, vUv, viewDir);
     vec3 baseCol = mix(colA, colB, blend);
 
-    // Metallic foil + cylindrical lens specular sheen (like Marilyn metallic lenticular art)
-    float lensCurve = (lensPhase - 0.5) * 1.55;
-    vec3 lensNormal = normalize(vec3(sin(lensCurve), 0.04 * viewDir.y, cos(lensCurve)));
+    // Smooth metallic HD-print sheen (no ridges/stripes, crystal clear in VR!)
+    vec3 normal = vec3(0.0, 0.0, 1.0);
+    vec3 lightDir = normalize(vec3(0.35, 0.55, 0.90));
+    vec3 halfVec = normalize(lightDir + viewDir);
+    float smoothSpec = pow(max(dot(normal, halfVec), 0.0), 22.0);
+    float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.8);
 
-    // Dual virtual studio lights for rich metallic reflection as you walk past
-    vec3 lightDir1 = normalize(vec3(0.45, 0.55, 0.85));
-    vec3 lightDir2 = normalize(vec3(-0.55, 0.30, 0.80));
-    vec3 half1 = normalize(lightDir1 + viewDir);
-    vec3 half2 = normalize(lightDir2 + viewDir);
+    vec3 outCol = baseCol;
+    outCol += vec3(0.95, 0.97, 1.0) * smoothSpec * 0.10 * uMetallic;
+    outCol += vec3(0.85, 0.90, 0.98) * fresnel * 0.08 * uMetallic;
 
-    float spec1 = pow(max(dot(lensNormal, half1), 0.0), 26.0);
-    float spec2 = pow(max(dot(lensNormal, half2), 0.0), 18.0);
+    // Subtle soft shadow near inner frame edge
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.022), vUv) * smoothstep(vec2(1.0), vec2(0.978), vUv);
+    outCol *= mix(0.80, 1.0, edge.x * edge.y);
 
-    // Brushed metallic rib micro-texture + fresnel sheen
-    float luma = dot(baseCol, vec3(0.299, 0.587, 0.114));
-    float fresnel = pow(1.0 - max(dot(vec3(0.0, 0.0, 1.0), viewDir), 0.0), 2.4);
-    float ribGroove = 0.94 + 0.06 * cos(lensPhase * 6.2831853);
-
-    // Metallic contrast & silver-pearl foil reflection
-    vec3 foilCol = mix(baseCol, baseCol * (0.92 + 0.25 * luma), uMetallic * 0.45);
-    foilCol *= ribGroove;
-    foilCol += vec3(0.95, 0.97, 1.0) * (spec1 * 0.24 + spec2 * 0.14) * uMetallic;
-    foilCol += vec3(0.85, 0.90, 0.98) * fresnel * 0.12 * uMetallic;
-
-    // Subtle vignette near inner frame edge
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.025), vUv) * smoothstep(vec2(1.0), vec2(0.975), vUv);
-    foilCol *= mix(0.75, 1.0, edge.x * edge.y);
-
-    gl_FragColor = vec4(foilCol, 1.0);
+    gl_FragColor = vec4(outCol, 1.0);
   }
 `;
 
 /**
- * Builds a metallic-framed 3D lenticular picture that switches between 4 photos
- * with cylindrical micro-ribs, metallic foil sheen, and per-eye 3D depth parallax.
+ * Builds a metallic-framed 3D lenticular picture that switches smoothly between 4 photos
+ * with deep per-eye stereo 3D parallax and zero aliasing/ribbing.
  */
 export function createLenticularFrame(cfg) {
   const root = new THREE.Group();
@@ -214,10 +217,9 @@ export function createLenticularFrame(cfg) {
     uDepth1: { value: loadTex(depths[1] || depths[0], false) },
     uDepth2: { value: loadTex(depths[2] || depths[0], false) },
     uDepth3: { value: loadTex(depths[3] || depths[0], false) },
-    uLensCount: { value: cfg.lensCount ?? 150.0 },
-    uParallax: { value: cfg.parallax ?? 0.032 },
+    uParallax: { value: cfg.parallax ?? 0.068 },
     uMaxAngle: { value: cfg.maxAngle ?? 0.52 },
-    uMetallic: { value: cfg.metallic ?? 1.0 },
+    uMetallic: { value: cfg.metallic ?? 0.85 },
     uTime: { value: 0 },
   };
 

@@ -6,7 +6,7 @@ import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFa
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=4";
-import { createLenticularFrame } from "./lenticular.js?v=1";
+import { createLenticularFrame } from "./lenticular.js?v=2";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -1397,7 +1397,7 @@ function scaleSelectedAsset(factor) {
   }
   const entry = placedAssets.get(selectedAssetId);
   if (entry.dims) {
-    entry.dims = entry.dims.map((v) => Math.max(0.08, Math.min(6.0, v * factor)));
+    entry.dims = entry.dims.map((v) => Math.max(0.01, Math.min(6.0, v * factor)));
     updateOccluderBox(entry);
     saveAssetPose(selectedAssetId);
     setStatus(`🧱 Maschera: ${entry.dims.map((v) => v.toFixed(2)).join("×")}m`, "#86efac");
@@ -1605,7 +1605,8 @@ function updateOccluderBox(entry) {
   if (entry.depthMesh) entry.depthMesh.scale.set(w, h, d);
   if (entry.guideMesh) entry.guideMesh.scale.set(w, h, d);
   if (entry.edgeMesh) entry.edgeMesh.scale.set(w, h, d);
-  if (entry.hitMesh) entry.hitMesh.scale.set(w, h, d);
+  // Mantieni la hitbox almeno 5cm per afferrare facilmente anche maschere chirurgiche da 1-2cm!
+  if (entry.hitMesh) entry.hitMesh.scale.set(Math.max(w, 0.05), Math.max(h, 0.05), Math.max(d, 0.05));
 }
 
 function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
@@ -1623,7 +1624,7 @@ function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
   }
   const defaultDims = isSnow ? [1.2, 0.12, 0.70] : [1.2, 0.85, 0.75];
   const dims = (savedPose && Array.isArray(savedPose.dims) && savedPose.dims.length === 3)
-    ? savedPose.dims.map((v) => Math.max(0.05, Math.min(6.0, Number(v) || 1)))
+    ? savedPose.dims.map((v) => Math.max(0.01, Math.min(6.0, Number(v) || 1)))
     : defaultDims;
 
   const wrapper = new THREE.Group();
@@ -1701,10 +1702,17 @@ function resizeSelectedOccluder(axisIdx, delta) {
     setStatus("🔒 Maschera bloccata! Sblocca prima col lucchetto.", "#fca5a5");
     return;
   }
-  entry.dims[axisIdx] = Math.max(0.08, Math.min(6.0, +(entry.dims[axisIdx] + delta).toFixed(2)));
+  const cur = entry.dims[axisIdx];
+  const sign = Math.sign(delta);
+  // Passo adattivo chirurgico: 1cm sotto 8cm, 2cm sotto 25cm, 5cm sotto 50cm, normale sopra!
+  const step = (cur < 0.08 || (sign < 0 && cur <= 0.08)) ? 0.01
+             : (cur < 0.25 || (sign < 0 && cur <= 0.25)) ? 0.02
+             : (cur < 0.50 || (sign < 0 && cur <= 0.50)) ? 0.05
+             : Math.abs(delta);
+  entry.dims[axisIdx] = Math.max(0.01, Math.min(6.0, +(cur + sign * step).toFixed(2)));
   updateOccluderBox(entry);
   saveAssetPose(selectedAssetId);
-  setStatus(`🧱 ${entry.def.label}: ${entry.dims.map((v) => v.toFixed(2)).join("×")}m`, "#86efac");
+  setStatus(`🧱 ${entry.def.label}: ${entry.dims.map((v) => `${Math.round(v * 100)}cm`).join("×")}`, "#86efac");
 }
 
 function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {

@@ -38,10 +38,9 @@
         "./assets/lenticular/depth_3.png?v=1",
         "./assets/lenticular/depth_4.png?v=1"
       ],
-      "lensCount": 150,
-      "parallax": 0.032,
+      "parallax": 0.068,
       "maxAngle": 0.52,
-      "metallic": 1.05
+      "metallic": 0.85
     }
   }
 ]
