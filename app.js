@@ -2202,32 +2202,141 @@ const _handWristQuat = new THREE.Quaternion().setFromRotationMatrix(
   )
 );
 
-function getLeftHandWristJoint() {
+function getLeftTrackedHand() {
   for (const h of hands) {
     if (h.userData?.handedness === "left" && h.joints?.wrist) {
       h.joints.wrist.getWorldPosition(_wTargetPos);
-      if (_wTargetPos.lengthSq() > 1e-4) return h.joints.wrist;
+      if (_wTargetPos.lengthSq() > 1e-4) return h;
     }
   }
   for (const h of hands) {
     if (h.joints?.wrist) {
       h.joints.wrist.getWorldPosition(_wTargetPos);
-      if (_wTargetPos.lengthSq() > 1e-4) return h.joints.wrist;
+      if (_wTargetPos.lengthSq() > 1e-4) return h;
     }
   }
   return null;
 }
 
+const _hW = new THREE.Vector3();
+const _hM = new THREE.Vector3();
+const _hI = new THREE.Vector3();
+const _hP = new THREE.Vector3();
+const _hAxX = new THREE.Vector3();
+const _hAxY = new THREE.Vector3();
+const _hAxZ = new THREE.Vector3();
+const _hBasis = new THREE.Matrix4();
+
+/**
+ * Calcola posa stabile del polso sinistro usando i 4 punti ossei solidi del dorso mano
+ * (wrist, middle/index/pinky metacarpal) -> elimina i salti di roll del singolo joint wrist!
+ */
+function computeStableHandWatchPose(hand, outPos, outQuat) {
+  const jW = hand?.joints?.wrist;
+  if (!jW) return false;
+  jW.getWorldPosition(_hW);
+  if (_hW.lengthSq() < 1e-4) return false;
+
+  const jM = hand.joints["middle-finger-metacarpal"] || hand.joints["middle-finger-phalanx-proximal"];
+  const jI = hand.joints["index-finger-metacarpal"] || hand.joints["index-finger-phalanx-proximal"];
+  const jP = hand.joints["pinky-finger-metacarpal"] || hand.joints["pinky-finger-phalanx-proximal"];
+
+  let usedBones = false;
+  if (jM && jI && jP) {
+    jM.getWorldPosition(_hM);
+    jI.getWorldPosition(_hI);
+    jP.getWorldPosition(_hP);
+    if (_hM.lengthSq() > 1e-4 && _hI.lengthSq() > 1e-4 && _hP.lengthSq() > 1e-4) {
+      _hAxX.subVectors(_hM, _hW);
+      if (_hAxX.lengthSq() > 1e-6) {
+        _hAxX.normalize();
+        // Da indice verso mignolo (+Y orologio = ore 12 in alto sulla mano sinistra!)
+        _hAxY.subVectors(_hP, _hI);
+        _hAxY.addScaledVector(_hAxX, -_hAxY.dot(_hAxX));
+        if (_hAxY.lengthSq() > 1e-6) {
+          _hAxY.normalize();
+          // +Z orologio (quadrante) = axX x axY -> esce dritto dal dorso della mano sinistra!
+          _hAxZ.crossVectors(_hAxX, _hAxY).normalize();
+          _hAxY.crossVectors(_hAxZ, _hAxX).normalize();
+          _hBasis.makeBasis(_hAxX, _hAxY, _hAxZ);
+          outQuat.setFromRotationMatrix(_hBasis);
+          // 3.6 cm indietro verso l'avambraccio, 0.4 cm sul dorso del polso
+          outPos.copy(_hW).addScaledVector(_hAxX, -0.036).addScaledVector(_hAxZ, 0.004);
+          usedBones = true;
+        }
+      }
+    }
+  }
+  if (!usedBones) {
+    jW.updateWorldMatrix(true, false);
+    outPos.copy(_handWristLocalPos).applyMatrix4(jW.matrixWorld);
+    jW.getWorldQuaternion(_wGripQuat);
+    outQuat.copy(_wGripQuat).multiply(_handWristQuat);
+  }
+  return true;
+}
+
 function getWatchAnchorTarget() {
-  const wristJoint = getLeftHandWristJoint();
-  if (wristJoint) {
-    return { node: wristJoint, localPos: _handWristLocalPos, localQuat: _handWristQuat, isHand: true };
+  const hand = getLeftTrackedHand();
+  if (hand) {
+    return { node: hand, localPos: _handWristLocalPos, localQuat: _handWristQuat, isHand: true };
   }
   const leftGrip = getLeftGrip();
   if (leftGrip) {
     return { node: leftGrip, localPos: _wristLocalPos, localQuat: _wristQuat, isHand: false };
   }
   return null;
+}
+
+const _stablePos = new THREE.Vector3();
+const _stableQuat = new THREE.Quaternion();
+
+function updateHandAttachedWatch(dt) {
+  if (watchFlyAnim) return;
+  const hand = getLeftTrackedHand();
+  if (!hand) return;
+
+  for (const e of placedAssets.values()) {
+    if (!e.def?.wearableWrist || !e.wornOnWrist) continue;
+    const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
+
+    if (!computeStableHandWatchPose(hand, _stablePos, _stableQuat)) continue;
+
+    // Se era sul controller e hai poggiato i controller passando alle mani -> stacca in scene e aggancia al polso reale!
+    if (!e.wornOnHand || e.group.parent !== scene) {
+      scene.add(e.group);
+      e.group.position.copy(_stablePos);
+      e.group.quaternion.copy(_stableQuat);
+      e.group.scale.setScalar(wristScale);
+      if (!e.wornOnHand) {
+        e.wornOnHand = true;
+        setStatus("⌚ Orologio agganciato e stabilizzato sul polso reale!", "#c4b5fd");
+      }
+      continue;
+    }
+
+    // Filtro adattivo anti-tremolio (One-Euro style):
+    // - A polso fermo: smorza 10x il jitter delle telecamere Quest 3 (fermo come una roccia!)
+    // - In movimento rapido: alza la reattività così segue subito il braccio senza ritardo!
+    const safeDt = Math.min(dt, 0.05);
+    const dist = e.group.position.distanceTo(_stablePos);
+    const ang = e.group.quaternion.angleTo(_stableQuat);
+
+    // Zona morta micro-jitter (< 1.5mm e < 1.2°) per fermezza assoluta quando guardi l'ora
+    if (dist < 0.0015 && ang < 0.02) continue;
+
+    const speedPos = THREE.MathUtils.clamp((dist - 0.002) / 0.035, 0, 1);
+    const speedRot = THREE.MathUtils.clamp((ang - 0.025) / 0.35, 0, 1);
+    const ratePos = THREE.MathUtils.lerp(4.5, 26.0, speedPos);
+    const rateRot = THREE.MathUtils.lerp(3.5, 20.0, speedRot);
+
+    const aPos = 1.0 - Math.exp(-ratePos * safeDt);
+    const aRot = 1.0 - Math.exp(-rateRot * safeDt);
+
+    e.group.position.lerp(_stablePos, aPos);
+    e.group.quaternion.slerp(_stableQuat, aRot);
+    e.group.scale.setScalar(wristScale);
+  }
 }
 
 let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
@@ -2419,10 +2528,14 @@ function updateWatchFlyAnim(dt) {
   const arcY = Math.sin(a.t * Math.PI) * 0.07;
 
   if (a.dir === "toWrist") {
-    a.targetNode.updateWorldMatrix(true, false);
-    _wTargetPos.copy(a.targetLocalPos).applyMatrix4(a.targetNode.matrixWorld);
-    a.targetNode.getWorldQuaternion(_wGripQuat);
-    _wTargetQuat.copy(_wGripQuat).multiply(a.targetLocalQuat);
+    if (a.isHandTarget) {
+      computeStableHandWatchPose(a.targetNode, _wTargetPos, _wTargetQuat);
+    } else {
+      a.targetNode.updateWorldMatrix(true, false);
+      _wTargetPos.copy(a.targetLocalPos).applyMatrix4(a.targetNode.matrixWorld);
+      a.targetNode.getWorldQuaternion(_wGripQuat);
+      _wTargetQuat.copy(_wGripQuat).multiply(a.targetLocalQuat);
+    }
     _wTargetScale.setScalar(a.wristScale);
 
     entry.group.position.lerpVectors(a.startPos, _wTargetPos, s);
@@ -2431,10 +2544,18 @@ function updateWatchFlyAnim(dt) {
     entry.group.scale.lerpVectors(a.startScale, _wTargetScale, s);
 
     if (a.t >= 1) {
-      a.targetNode.add(entry.group);
-      entry.group.position.copy(a.targetLocalPos);
-      entry.group.quaternion.copy(a.targetLocalQuat);
-      entry.group.scale.setScalar(a.wristScale);
+      if (a.isHandTarget) {
+        // In modalità mani resta in scene e viene guidato dal filtro stabilizzatore adattivo!
+        scene.add(entry.group);
+        entry.group.position.copy(_wTargetPos);
+        entry.group.quaternion.copy(_wTargetQuat);
+        entry.group.scale.setScalar(a.wristScale);
+      } else {
+        a.targetNode.add(entry.group);
+        entry.group.position.copy(a.targetLocalPos);
+        entry.group.quaternion.copy(a.targetLocalQuat);
+        entry.group.scale.setScalar(a.wristScale);
+      }
       watchFlyAnim = null;
       pulseHaptics(0.85, 130);
       setStatus("⌚ Orologio indossato al polso sinistro!", "#c4b5fd");
@@ -3672,23 +3793,7 @@ renderer.setAnimationLoop((time, frame) => {
 
   updateKoala(dt);
   updateWatchFlyAnim(dt);
-  // Se l'orologio era sul controller e poi poggi i controller passando a mani nude, lo trasferisce al polso reale!
-  if (!watchFlyAnim) {
-    const wristJoint = getLeftHandWristJoint();
-    if (wristJoint) {
-      for (const e of placedAssets.values()) {
-        if (e.def?.wearableWrist && e.wornOnWrist && !e.wornOnHand) {
-          const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
-          wristJoint.add(e.group);
-          e.group.position.copy(_handWristLocalPos);
-          e.group.quaternion.copy(_handWristQuat);
-          e.group.scale.setScalar(wristScale);
-          e.wornOnHand = true;
-          setStatus("⌚ Orologio agganciato al tuo polso reale!", "#c4b5fd");
-        }
-      }
-    }
-  }
+  updateHandAttachedWatch(dt);
   updateControllerVisibility();
   updateAssetSwaps(dt);
   _snowZones.length = 0;
