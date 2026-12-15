@@ -2190,6 +2190,46 @@ function makeWristQuat(colXArr, rollDeg = 0) {
 const _wristLocalPos = new THREE.Vector3(-0.052, 0.068, 0.072);
 const _wristQuat = makeWristQuat([0, -0.75, -0.66], 0);
 
+// Posizione e orientamento ESATTI sull'articolazione reale del polso sinistro (WebXR Hand Tracking!)
+// In W3C WebXR Hand Spec (mano sinistra): -Z = verso dita, +Z = verso gomito, +Y = dorso polso, +X = lato pollice
+// Orologio GLB: +X = asse braccio/foro cinturino (-Z_wrist), +Z = quadrante (+Y_wrist), +Y = ore 12 (-X_wrist)
+const _handWristLocalPos = new THREE.Vector3(0.0, 0.004, 0.036);
+const _handWristQuat = new THREE.Quaternion().setFromRotationMatrix(
+  new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 0, -1), // +X orologio lungo il braccio verso le dita
+    new THREE.Vector3(-1, 0, 0), // +Y orologio (ore 12) verso lato mignolo (in alto quando guardi l'ora!)
+    new THREE.Vector3(0, 1, 0)   // +Z orologio (quadrante) esce dal dorso del polso
+  )
+);
+
+function getLeftHandWristJoint() {
+  for (const h of hands) {
+    if (h.userData?.handedness === "left" && h.joints?.wrist) {
+      h.joints.wrist.getWorldPosition(_wTargetPos);
+      if (_wTargetPos.lengthSq() > 1e-4) return h.joints.wrist;
+    }
+  }
+  for (const h of hands) {
+    if (h.joints?.wrist) {
+      h.joints.wrist.getWorldPosition(_wTargetPos);
+      if (_wTargetPos.lengthSq() > 1e-4) return h.joints.wrist;
+    }
+  }
+  return null;
+}
+
+function getWatchAnchorTarget() {
+  const wristJoint = getLeftHandWristJoint();
+  if (wristJoint) {
+    return { node: wristJoint, localPos: _handWristLocalPos, localQuat: _handWristQuat, isHand: true };
+  }
+  const leftGrip = getLeftGrip();
+  if (leftGrip) {
+    return { node: leftGrip, localPos: _wristLocalPos, localQuat: _wristQuat, isHand: false };
+  }
+  return null;
+}
+
 let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
 const _wTargetPos = new THREE.Vector3();
 const _wTargetQuat = new THREE.Quaternion();
@@ -2303,9 +2343,9 @@ function toggleWearWristWatch(assetId) {
   if (watchFlyAnim && watchFlyAnim.assetId === assetId) return; // già in volo
 
   if (!entry.wornOnWrist) {
-    const leftGrip = getLeftGrip();
-    if (!leftGrip) {
-      setStatus("⌚ Entra in AR con i controller per indossarlo al polso!", "#fde047");
+    const target = getWatchAnchorTarget();
+    if (!target) {
+      setStatus("⌚ Entra in AR con mani o controller per indossarlo al polso!", "#fde047");
       return;
     }
     entry.homePos = entry.group.position.clone();
@@ -2317,13 +2357,17 @@ function toggleWearWristWatch(assetId) {
       dir: "toWrist",
       t: 0,
       duration: 1.05,
-      leftGrip,
+      targetNode: target.node,
+      targetLocalPos: target.localPos,
+      targetLocalQuat: target.localQuat,
+      isHandTarget: target.isHand,
       startPos: entry.group.position.clone(),
       startQuat: entry.group.quaternion.clone(),
       startScale: entry.group.scale.clone(),
       wristScale,
     };
     entry.wornOnWrist = true;
+    entry.wornOnHand = target.isHand;
     pulseHaptics(0.65, 90);
     scheduleJingleStart(15.0);
     // 15 secondi dopo il click (insieme a Jingle Bell Rock!) accende notte, albero e neve dalle plafoniere!
@@ -2333,7 +2377,7 @@ function toggleWearWristWatch(assetId) {
       skylight.setEnabled(true, roomPlanes, getCurrentSnowEmitters());
       refreshSkylightButtonVisual();
     }, 15000);
-    setStatus("⌚ Orologio in arrivo sul polso... ✨", "#c4b5fd");
+    setStatus(target.isHand ? "⌚ Orologio in arrivo sul tuo polso reale... ✨" : "⌚ Orologio in arrivo sul polso... ✨", "#c4b5fd");
   } else {
     stopJingle(0.6);
     skylight.setEnabled(false, roomPlanes, getCurrentSnowEmitters());
@@ -2375,10 +2419,10 @@ function updateWatchFlyAnim(dt) {
   const arcY = Math.sin(a.t * Math.PI) * 0.07;
 
   if (a.dir === "toWrist") {
-    a.leftGrip.updateWorldMatrix(true, false);
-    _wTargetPos.copy(_wristLocalPos).applyMatrix4(a.leftGrip.matrixWorld);
-    a.leftGrip.getWorldQuaternion(_wGripQuat);
-    _wTargetQuat.copy(_wGripQuat).multiply(_wristQuat);
+    a.targetNode.updateWorldMatrix(true, false);
+    _wTargetPos.copy(a.targetLocalPos).applyMatrix4(a.targetNode.matrixWorld);
+    a.targetNode.getWorldQuaternion(_wGripQuat);
+    _wTargetQuat.copy(_wGripQuat).multiply(a.targetLocalQuat);
     _wTargetScale.setScalar(a.wristScale);
 
     entry.group.position.lerpVectors(a.startPos, _wTargetPos, s);
@@ -2387,9 +2431,9 @@ function updateWatchFlyAnim(dt) {
     entry.group.scale.lerpVectors(a.startScale, _wTargetScale, s);
 
     if (a.t >= 1) {
-      a.leftGrip.add(entry.group);
-      entry.group.position.copy(_wristLocalPos);
-      entry.group.quaternion.copy(_wristQuat);
+      a.targetNode.add(entry.group);
+      entry.group.position.copy(a.targetLocalPos);
+      entry.group.quaternion.copy(a.targetLocalQuat);
       entry.group.scale.setScalar(a.wristScale);
       watchFlyAnim = null;
       pulseHaptics(0.85, 130);
@@ -2481,9 +2525,14 @@ for (let i = 0; i < 2; i++) {
 
   controllers.push(controller);
 
-  // Hand tracking visivo
+  // Hand tracking nativo (mesh grigia nascosta in Passthrough così vedi le tue mani reali!)
   const hand = renderer.xr.getHand(i);
-  hand.add(handModelFactory.createHandModel(hand, "mesh"));
+  const handModel = handModelFactory.createHandModel(hand, "mesh");
+  handModel.visible = false;
+  hand.add(handModel);
+  hand.addEventListener("connected", (e) => {
+    hand.userData.handedness = e.data?.handedness || "";
+  });
   scene.add(hand);
   hands.push(hand);
 
@@ -2601,6 +2650,17 @@ function updateHandGestures(dt) {
     if (!handGrab || handGrab.twoHand || handGrab.handIdx !== idx) {
       const hitKey = findGrabTargetAt(pos) || (handGrab ? handGrab.key : null);
       if (hitKey) {
+        // Se afferri/pizzichi con la mano l'orologio da polso -> vola automaticamente sul polso sinistro reale!
+        if (hitKey.startsWith("asset:")) {
+          const aid = hitKey.slice(6);
+          if (placedAssets.get(aid)?.def?.wearableWrist) {
+            if (touchCooldown <= 0) {
+              toggleWearWristWatch(aid);
+              touchCooldown = 0.85;
+            }
+            return;
+          }
+        }
         const grp = getGroupByKey(hitKey);
         if (grp) {
           if (hitKey.startsWith("asset:")) selectedAssetId = hitKey.slice(6);
@@ -3612,6 +3672,23 @@ renderer.setAnimationLoop((time, frame) => {
 
   updateKoala(dt);
   updateWatchFlyAnim(dt);
+  // Se l'orologio era sul controller e poi poggi i controller passando a mani nude, lo trasferisce al polso reale!
+  if (!watchFlyAnim) {
+    const wristJoint = getLeftHandWristJoint();
+    if (wristJoint) {
+      for (const e of placedAssets.values()) {
+        if (e.def?.wearableWrist && e.wornOnWrist && !e.wornOnHand) {
+          const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
+          wristJoint.add(e.group);
+          e.group.position.copy(_handWristLocalPos);
+          e.group.quaternion.copy(_handWristQuat);
+          e.group.scale.setScalar(wristScale);
+          e.wornOnHand = true;
+          setStatus("⌚ Orologio agganciato al tuo polso reale!", "#c4b5fd");
+        }
+      }
+    }
+  }
   updateControllerVisibility();
   updateAssetSwaps(dt);
   _snowZones.length = 0;
