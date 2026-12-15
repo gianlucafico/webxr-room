@@ -3,6 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=8";
@@ -1891,6 +1892,17 @@ function hasAssetVariants(def) {
   return getAssetVariantUrls(def).length > 0;
 }
 
+let _metallicEnvMap = null;
+function getMetallicEnvMap() {
+  if (_metallicEnvMap) return _metallicEnvMap;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new RoomEnvironment();
+  _metallicEnvMap = pmrem.fromScene(envScene, 0.04).texture;
+  envScene.dispose();
+  pmrem.dispose();
+  return _metallicEnvMap;
+}
+
 function preloadAssetVariant(entry, which = 1) {
   const urls = getAssetVariantUrls(entry?.def);
   const url = urls[which - 1];
@@ -1903,6 +1915,19 @@ function preloadAssetVariant(entry, which = 1) {
       url,
       (gltf) => {
         const altRoot = gltf.scene;
+        if (url.includes("gattino_trellis2")) {
+          const envTex = getMetallicEnvMap();
+          altRoot.traverse((o) => {
+            if (o.isMesh && o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              for (const m of mats) {
+                m.envMap = envTex;
+                m.envMapIntensity = 1.25;
+                m.needsUpdate = true;
+              }
+            }
+          });
+        }
         const altBox = new THREE.Box3().setFromObject(altRoot);
         const altSize = altBox.getSize(new THREE.Vector3());
         const altCenter = altBox.getCenter(new THREE.Vector3());
