@@ -2736,39 +2736,65 @@ function findGrabTargetAt(pos) {
   return null;
 }
 
+let watchDetachHoldSec = 0;
+
 function updateHandGestures(dt) {
   // A mani nude disabilitiamo completamente spostamento, rotazione e zoom sugli oggetti della stanza:
   // le mani interagiscono SOLO con l'orologio da polso (aggancio automatico per prossimità in
-  // updateHandAttachedWatch, e tocco col dito indice sull'orologio indossato per toglierlo).
+  // updateHandAttachedWatch, e tocco prolungato 0.35s col dito indice DESTRO sull'orologio per toglierlo).
   handGrab = null;
   handPinch[0].active = false;
   handPinch[1].active = false;
 
-  if (touchCooldown > 0) {
-    touchCooldown -= dt;
+  if (watchFlyAnim) {
+    watchDetachHoldSec = 0;
     return;
   }
 
-  for (const hand of hands) {
-    const tip = hand.joints && hand.joints["index-finger-tip"];
-    if (!tip) continue;
-    const pos = new THREE.Vector3();
-    tip.getWorldPosition(pos);
-    if (pos.lengthSq() === 0) continue;
+  if (touchCooldown > 0) {
+    touchCooldown -= dt;
+    watchDetachHoldSec = 0;
+    return;
+  }
 
-    const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
-    const box = new THREE.Box3();
-    for (const target of activeTargets) {
-      if (target.userData?.action !== "grabAsset") continue;
-      const targetEntry = placedAssets.get(target.userData.assetId);
-      if (!targetEntry?.def?.wearableWrist || !targetEntry?.wornOnWrist) continue;
-      box.setFromObject(target).expandByScalar(0.022);
-      if (box.containsPoint(pos)) {
-        handleAction(target);
-        touchCooldown = 0.85;
-        return;
-      }
+  const leftHand = getLeftTrackedHand();
+  const rightHand = hands.find((h) => h !== leftHand && h.userData?.handedness === "right");
+  const tip = rightHand?.joints?.["index-finger-tip"];
+  if (!tip) {
+    watchDetachHoldSec = 0;
+    return;
+  }
+
+  const pos = new THREE.Vector3();
+  tip.getWorldPosition(pos);
+  if (pos.lengthSq() < 1e-4) {
+    watchDetachHoldSec = 0;
+    return;
+  }
+
+  const activeTargets = interactables.filter((o) => o.visible && isGroupVisible(o));
+  const box = new THREE.Box3();
+  let touchingWatch = null;
+  for (const target of activeTargets) {
+    if (target.userData?.action !== "grabAsset") continue;
+    const targetEntry = placedAssets.get(target.userData.assetId);
+    if (!targetEntry?.def?.wearableWrist || !targetEntry?.wornOnWrist) continue;
+    box.setFromObject(target).expandByScalar(0.008);
+    if (box.containsPoint(pos)) {
+      touchingWatch = target;
+      break;
     }
+  }
+
+  if (touchingWatch) {
+    watchDetachHoldSec += Math.min(dt, 0.05);
+    if (watchDetachHoldSec >= 0.35) {
+      watchDetachHoldSec = 0;
+      handleAction(touchingWatch);
+      touchCooldown = 1.5;
+    }
+  } else {
+    watchDetachHoldSec = 0;
   }
 }
 
