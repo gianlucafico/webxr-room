@@ -1795,6 +1795,7 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       for (let v = 1; v <= variantUrls.length; v++) {
         preloadAssetVariant(entryObj, v);
       }
+      if (assetDef.wearableWrist) preloadJingleAudio();
 
       selectedAssetId = assetDef.id;
       if (!savedPose) saveAssetPose(assetDef.id);
@@ -2132,6 +2133,98 @@ const _wTargetQuat = new THREE.Quaternion();
 const _wGripQuat = new THREE.Quaternion();
 const _wTargetScale = new THREE.Vector3();
 
+// --- Audio Natalizio (Jingle Bell Rock) sull'orologio da polso (Web Audio API, immune ai blocchi autoplay Quest 3!) ---
+let jingleAudioCtx = null;
+let jingleBuffer = null;
+let jingleLoadPromise = null;
+let jingleSource = null;
+let jingleGain = null;
+let jinglePlayToken = 0;
+
+function ensureJingleAudioCtx() {
+  if (!jingleAudioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) jingleAudioCtx = new AC();
+  }
+  if (jingleAudioCtx && jingleAudioCtx.state === "suspended") {
+    jingleAudioCtx.resume().catch(() => {});
+  }
+  return jingleAudioCtx;
+}
+
+function preloadJingleAudio() {
+  if (jingleBuffer) return Promise.resolve(jingleBuffer);
+  if (jingleLoadPromise) return jingleLoadPromise;
+  const ctx = ensureJingleAudioCtx();
+  if (!ctx) return Promise.resolve(null);
+  jingleLoadPromise = fetch("./assets/jingle_bell_rock.mp3?v=1")
+    .then((r) => r.arrayBuffer())
+    .then((arr) => ctx.decodeAudioData(arr))
+    .then((buf) => {
+      jingleBuffer = buf;
+      return buf;
+    })
+    .catch((err) => {
+      console.warn("Jingle audio load failed:", err);
+      jingleLoadPromise = null;
+      return null;
+    });
+  return jingleLoadPromise;
+}
+
+function stopJingle(fadeSec = 0.5) {
+  jinglePlayToken++;
+  if (!jingleSource) return;
+  const src = jingleSource;
+  const gain = jingleGain;
+  jingleSource = null;
+  jingleGain = null;
+  try {
+    if (jingleAudioCtx && gain && fadeSec > 0) {
+      const now = jingleAudioCtx.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+      gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      src.stop(now + fadeSec + 0.05);
+    } else {
+      src.stop();
+    }
+  } catch {}
+}
+
+function scheduleJingleStart(delaySec = 1.0) {
+  stopJingle(0.1);
+  const ctx = ensureJingleAudioCtx();
+  if (!ctx) return;
+  const token = ++jinglePlayToken;
+  const clickedAt = performance.now();
+
+  preloadJingleAudio().then((buf) => {
+    if (!buf || token !== jinglePlayToken) return;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const elapsedSec = (performance.now() - clickedAt) / 1000;
+    const rem = Math.max(0, delaySec - elapsedSec);
+    const startAt = ctx.currentTime + rem;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, startAt);
+    gain.gain.linearRampToValueAtTime(0.85, startAt + 0.25);
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    src.onended = () => {
+      if (jingleSource === src) {
+        jingleSource = null;
+        jingleGain = null;
+      }
+    };
+    src.start(startAt);
+    jingleSource = src;
+    jingleGain = gain;
+  });
+}
+
 function getLeftGrip() {
   return controllerGrips.find((g) => g.userData.handedness === "left") || controllerGrips[0] || null;
 }
@@ -2164,8 +2257,10 @@ function toggleWearWristWatch(assetId) {
     };
     entry.wornOnWrist = true;
     pulseHaptics(0.65, 90);
-    setStatus("⌚ Orologio in arrivo sul polso...", "#c4b5fd");
+    scheduleJingleStart(1.0);
+    setStatus("⌚ Orologio in arrivo sul polso... 🎵", "#c4b5fd");
   } else {
+    stopJingle(0.6);
     // Stacca dal polso mantenendo esattamente la posa mondiale corrente, poi vola dolcemente al suo posto!
     const worldPos = new THREE.Vector3();
     const worldQuat = new THREE.Quaternion();
