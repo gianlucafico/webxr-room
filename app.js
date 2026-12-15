@@ -6,7 +6,7 @@ import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFa
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=4";
-import { createLenticularFrame } from "./lenticular.js?v=3";
+import { createLenticularFrame } from "./lenticular.js?v=4";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -3433,7 +3433,7 @@ renderer.setAnimationLoop((time, frame) => {
     const gt = performance.now() / 1000;
     for (const e of placedAssets.values()) {
       if (e.gaze) e.gaze.update(renderer, camera, gt);
-      if (e.lenticular) e.lenticular.update(dt);
+      if (e.lenticular) e.lenticular.update(dt, camera);
       if (e.def?.isSnowZone) _snowZones.push(resolveSnowZone(e));
     }
   }

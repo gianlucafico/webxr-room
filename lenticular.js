@@ -8,7 +8,7 @@ const VERTEX_SHADER = /* glsl */ `
   void main() {
     vUv = uv;
     vLocalPos = position;
-    // Transform world-space cameraPosition (per-eye in WebXR!) into local space
+    // Per-eye camera position in local space -> used for TRUE stereo 3D depth parallax!
     vLocalCam = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
@@ -27,6 +27,8 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uDepth2;
   uniform sampler2D uDepth3;
 
+  uniform vec3 uHeadLocal;
+  uniform float uHasHead;
   uniform float uParallax;
   uniform float uMaxAngle;
   uniform float uMetallic;
@@ -50,7 +52,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     return texture2D(uDepth3, uv).r;
   }
 
-  // Smooth 5-tap depth filter eliminates vertical cliff-stretching stripes around subject borders!
+  // Smooth 5-tap depth filter for silky-smooth 3D relief with zero harsh edges
   float smoothDepth(int idx, vec2 uv) {
     vec2 o = vec2(0.008, 0.006);
     float d = rawDepth(idx, uv) * 0.40;
@@ -61,15 +63,14 @@ const FRAGMENT_SHADER = /* glsl */ `
     return d;
   }
 
-  // Clean iterative 3D parallax (4-pass fixed-point refinement on smoothed depth -> deep 3D, zero vertical stripes!)
-  vec3 sampleWithParallax(int idx, vec2 uv, vec3 viewDir) {
-    vec2 viewXY = clamp(viewDir.xy / max(abs(viewDir.z), 0.50), vec2(-1.15), vec2(1.15));
+  // Per-eye stereo 3D parallax (uses per-pixel vLocalCam - vLocalPos!)
+  vec3 sampleWithParallax(int idx, vec2 uv, vec3 eyeViewDir) {
+    vec2 viewXY = clamp(eyeViewDir.xy / max(abs(eyeViewDir.z), 0.50), vec2(-1.15), vec2(1.15));
     vec2 shiftScale = viewXY * uParallax;
 
     vec2 pUV = uv;
     for (int i = 0; i < 4; i++) {
       float d = smoothDepth(idx, clamp(pUV, 0.004, 0.996));
-      // Centered around 0.45: background sinks INTO the frame, subject pops OUT toward viewer!
       pUV = uv - shiftScale * (d - 0.45);
     }
 
@@ -77,43 +78,47 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
-    vec3 viewDir = normalize(vLocalCam - vLocalPos);
+    // 1) Per-eye view direction to this pixel -> drives TRUE 3D stereo depth parallax
+    vec3 eyeViewDir = normalize(vLocalCam - vLocalPos);
 
-    // Wide horizontal viewing arc [-1, 1] mapped to 4 spacious equal zones [0..1]:
-    // [0.00..0.25] = Foto 1 | [0.25..0.50] = Foto 2 | [0.50..0.75] = Foto 3 | [0.75..1.00] = Foto 4
-    float angle = clamp(viewDir.x / max(uMaxAngle, 0.1), -1.0, 1.0);
+    // 2) Head-center direction to the CENTER of the frame (0,0,0) -> drives photo selection!
+    // Constant across the entire canvas AND identical for left & right eye ->
+    // ZERO vertical stripes, ZERO slicing in the middle of the photo, ZERO binocular rivalry!
+    vec3 headPos = uHasHead > 0.5 ? uHeadLocal : vLocalCam;
+    vec3 centerDir = normalize(headPos);
+    float angle = clamp(centerDir.x / max(uMaxAngle, 0.1), -1.0, 1.0);
     float u = angle * 0.5 + 0.5;
 
-    // Narrow, clean crossfade ONLY right at the 3 boundaries (0.25, 0.50, 0.75) ->
-    // ~80% of each zone shows a 100% pure, crystal-clear single photo with ZERO ambiguity!
-    float trans = 0.038;
+    // 4 spacious equal zones with crisp, narrow transition only at the 3 boundaries:
+    // [0.00..0.25] = Foto 1 | [0.25..0.50] = Foto 2 | [0.50..0.75] = Foto 3 | [0.75..1.00] = Foto 4
+    float trans = 0.042;
     float w1 = smoothstep(0.25 - trans, 0.25 + trans, u);
     float w2 = smoothstep(0.50 - trans, 0.50 + trans, u);
     float w3 = smoothstep(0.75 - trans, 0.75 + trans, u);
 
     vec3 baseCol;
     if (u < 0.25 - trans) {
-      baseCol = sampleWithParallax(0, vUv, viewDir);
+      baseCol = sampleWithParallax(0, vUv, eyeViewDir);
     } else if (u < 0.25 + trans) {
-      baseCol = mix(sampleWithParallax(0, vUv, viewDir), sampleWithParallax(1, vUv, viewDir), w1);
+      baseCol = mix(sampleWithParallax(0, vUv, eyeViewDir), sampleWithParallax(1, vUv, eyeViewDir), w1);
     } else if (u < 0.50 - trans) {
-      baseCol = sampleWithParallax(1, vUv, viewDir);
+      baseCol = sampleWithParallax(1, vUv, eyeViewDir);
     } else if (u < 0.50 + trans) {
-      baseCol = mix(sampleWithParallax(1, vUv, viewDir), sampleWithParallax(2, vUv, viewDir), w2);
+      baseCol = mix(sampleWithParallax(1, vUv, eyeViewDir), sampleWithParallax(2, vUv, eyeViewDir), w2);
     } else if (u < 0.75 - trans) {
-      baseCol = sampleWithParallax(2, vUv, viewDir);
+      baseCol = sampleWithParallax(2, vUv, eyeViewDir);
     } else if (u < 0.75 + trans) {
-      baseCol = mix(sampleWithParallax(2, vUv, viewDir), sampleWithParallax(3, vUv, viewDir), w3);
+      baseCol = mix(sampleWithParallax(2, vUv, eyeViewDir), sampleWithParallax(3, vUv, eyeViewDir), w3);
     } else {
-      baseCol = sampleWithParallax(3, vUv, viewDir);
+      baseCol = sampleWithParallax(3, vUv, eyeViewDir);
     }
 
-    // Smooth metallic HD-print sheen (zero vertical lines/ribbing, crisp in VR!)
+    // Smooth metallic HD-print sheen (zero ridges/stripes, crystal clear in VR!)
     vec3 normal = vec3(0.0, 0.0, 1.0);
     vec3 lightDir = normalize(vec3(0.35, 0.55, 0.90));
-    vec3 halfVec = normalize(lightDir + viewDir);
+    vec3 halfVec = normalize(lightDir + eyeViewDir);
     float smoothSpec = pow(max(dot(normal, halfVec), 0.0), 22.0);
-    float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.8);
+    float fresnel = pow(1.0 - max(dot(normal, eyeViewDir), 0.0), 2.8);
 
     vec3 outCol = baseCol;
     outCol += vec3(0.95, 0.97, 1.0) * smoothSpec * 0.09 * uMetallic;
@@ -128,8 +133,8 @@ const FRAGMENT_SHADER = /* glsl */ `
 `;
 
 /**
- * Builds a metallic-framed 3D lenticular picture with 4 wide, unambiguous viewing zones
- * and smooth per-eye stereo 3D depth parallax (zero vertical stripes or moire).
+ * Builds a metallic-framed 3D lenticular picture with 4 wide, uniform viewing zones
+ * (selected by head angle to frame center -> zero vertical bands/steps) and per-eye 3D depth parallax.
  */
 export function createLenticularFrame(cfg) {
   const root = new THREE.Group();
@@ -208,6 +213,8 @@ export function createLenticularFrame(cfg) {
     uDepth1: { value: loadTex(depths[1] || depths[0], false) },
     uDepth2: { value: loadTex(depths[2] || depths[0], false) },
     uDepth3: { value: loadTex(depths[3] || depths[0], false) },
+    uHeadLocal: { value: new THREE.Vector3(0, 0, 1) },
+    uHasHead: { value: 0.0 },
     uParallax: { value: cfg.parallax ?? 0.058 },
     uMaxAngle: { value: cfg.maxAngle ?? 0.68 },
     uMetallic: { value: cfg.metallic ?? 0.85 },
@@ -224,11 +231,19 @@ export function createLenticularFrame(cfg) {
   artPlane.position.set(0, 0, DEPTH * 0.25);
   root.add(artPlane);
 
+  const _camWorld = new THREE.Vector3();
+
   return {
     root,
     uniforms,
-    update(dt) {
+    update(dt, camera = null) {
       uniforms.uTime.value += dt || 0.016;
+      if (camera) {
+        camera.getWorldPosition(_camWorld);
+        artPlane.worldToLocal(_camWorld);
+        uniforms.uHeadLocal.value.copy(_camWorld);
+        uniforms.uHasHead.value = 1.0;
+      }
     },
   };
 }

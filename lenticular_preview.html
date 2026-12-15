@@ -72,7 +72,7 @@
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-    import { createLenticularFrame } from "./lenticular.js?v=3";
+    import { createLenticularFrame } from "./lenticular.js?v=4";
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 50);
@@ -137,7 +137,7 @@
     const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
-      lenticular.update(clock.getDelta());
+      lenticular.update(clock.getDelta(), camera);
       controls.update();
       renderer.render(scene, camera);
     }
