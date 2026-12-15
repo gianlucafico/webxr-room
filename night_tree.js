@@ -251,8 +251,8 @@ function createMagicArrowRig(scene) {
   const _downTarget = new THREE.Vector3();
   const _localZ = new THREE.Vector3(0, 0, 1);
 
-  const DELAY_SEC = 3.0;     // Esce 3 secondi dopo che si accende l'albero!
-  const FLIGHT_SEC = 4.6;    // Volo lento, elegante e facile da seguire con lo sguardo!
+  const DELAY_SEC = 15.0;    // Esce 15 secondi dopo che si accende l'albero!
+  const FLIGHT_SEC = 8.5;    // Volo lento, dolce e super facile da seguire con lo sguardo!
 
   function evalBezier(t, out) {
     const u = 1.0 - t;
