@@ -1,65 +1,94 @@
 import * as THREE from "three";
 
 // ============================================================================
-// Effetto Notte Invernale (Velo Blu-Notte Passthrough + Luci Scena)
-// + 85 Lucine LED Multicolor Scintillanti & Stella sull'Albero Koala!
+// Opzione A: Atmosfera Sera Bilanciata (zero oggetti neri!)
+// + Illuminazione Chirurgica SOLO sulla Stella in cima e sulle 12 Palline vere
+//   dell'Albero Koala (zero luci casuali sui koala, zero emissive giallastro!).
 // ============================================================================
 
-const BULB_VERT = /* glsl */ `
+const ORNAMENT_VERT = /* glsl */ `
   attribute vec3 aColor;
   attribute float aSize;
   attribute float aPhase;
+  attribute float aIsStar;
   uniform float uTime;
   uniform float uIntensity;
   varying vec3 vColor;
   varying float vTwinkle;
+  varying float vIsStar;
   void main() {
     vColor = aColor;
-    // Scintillio dolce e natalizio asincrono per ogni lucina
-    float tw = 0.72 + 0.28 * sin(uTime * (2.2 + mod(aPhase, 2.3)) + aPhase * 6.2831);
-    float sparkle = pow(max(0.0, sin(uTime * 1.45 + aPhase * 11.3)), 10.0) * 0.45;
-    vTwinkle = (tw + sparkle) * uIntensity;
+    vIsStar = aIsStar;
+    // Respiro morbido e scintillio caldo natalizio
+    float tw = 0.80 + 0.20 * sin(uTime * (1.8 + mod(aPhase, 1.6)) + aPhase * 6.2831);
+    float glint = pow(max(0.0, sin(uTime * 1.2 + aPhase * 9.7)), 12.0) * 0.30;
+    vTwinkle = (tw + glint) * uIntensity;
 
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     float dist = max(0.25, -mvPos.z);
-    gl_PointSize = clamp(aSize * (0.85 + 0.30 * tw) * (320.0 / dist), 3.0, 44.0);
+    float pulseScale = aIsStar > 0.5 ? (0.94 + 0.12 * sin(uTime * 2.2)) : (0.92 + 0.16 * tw);
+    gl_PointSize = clamp(aSize * pulseScale * (340.0 / dist), 6.0, 96.0);
     gl_Position = projectionMatrix * mvPos;
   }
 `;
 
-const BULB_FRAG = /* glsl */ `
+const ORNAMENT_FRAG = /* glsl */ `
   precision mediump float;
   varying vec3 vColor;
   varying float vTwinkle;
+  varying float vIsStar;
   void main() {
     if (vTwinkle <= 0.01) discard;
     vec2 p = (gl_PointCoord - 0.5) * 2.0;
     float r = length(p);
     if (r > 1.0) discard;
 
-    // Nucleo LED caldo luminosissimo + alone glow colorato morbido
-    float core = smoothstep(0.42, 0.0, r);
-    float halo = pow(smoothstep(1.0, 0.0, r), 2.1);
-    vec3 col = mix(vColor, vec3(1.0, 0.98, 0.90), core * 0.85);
-    float alpha = (halo * 0.85 + core * 0.55) * min(1.0, vTwinkle);
-    gl_FragColor = vec4(col * (1.0 + core * 0.45), min(alpha, 0.98));
+    if (vIsStar > 0.5) {
+      // Stella dorata in cima: cuore caldo brillante + raggi a croce/stella morbidi
+      float core = smoothstep(0.42, 0.0, r);
+      float halo = pow(smoothstep(1.0, 0.0, r), 2.0);
+      float rayX = exp(-abs(p.y) * 9.5) * smoothstep(1.0, 0.1, abs(p.x));
+      float rayY = exp(-abs(p.x) * 9.5) * smoothstep(1.0, 0.1, abs(p.y));
+      vec2 d = vec2(p.x + p.y, p.x - p.y) * 0.7071;
+      float diag = (exp(-abs(d.y) * 12.0) * smoothstep(0.85, 0.1, abs(d.x))
+                  + exp(-abs(d.x) * 12.0) * smoothstep(0.85, 0.1, abs(d.y))) * 0.55;
+      float rays = max(max(rayX, rayY), diag) * 0.65;
+      vec3 col = mix(vColor, vec3(1.0, 0.99, 0.88), core * 0.9);
+      float alpha = (halo * 0.75 + core * 0.65 + rays) * min(1.0, vTwinkle);
+      gl_FragColor = vec4(col * 1.25, min(alpha, 0.98));
+    } else {
+      // Pallina di vetro accesa dall'interno: bagliore sferico caldo e pulito
+      float core = smoothstep(0.48, 0.0, r);
+      float halo = pow(smoothstep(1.0, 0.0, r), 2.3);
+      vec3 col = mix(vColor, vec3(1.0, 0.97, 0.88), core * 0.72);
+      float alpha = (halo * 0.78 + core * 0.52) * min(1.0, vTwinkle);
+      gl_FragColor = vec4(col * (1.0 + core * 0.35), min(alpha, 0.95));
+    }
   }
 `;
 
-// Palette natalizia multicolor vibrante (rosso, oro, verde, blu, magenta, bianco caldo)
-const FESTIVE_COLORS = [
-  [1.00, 0.16, 0.22], // Rosso rubino
-  [1.00, 0.78, 0.16], // Oro caldo
-  [0.14, 0.92, 0.42], // Verde smeraldo
-  [0.20, 0.62, 1.00], // Blu zaffiro
-  [0.98, 0.30, 0.85], // Magenta festivo
-  [1.00, 0.93, 0.72], // Bianco caldo
+// Coordinate normalizzate esatte della Stella e delle 12 Palline vere di albero_koala.jpg
+// (u: 0=sinistra..1=destra, v: 0=base..1=cima)
+const TREE_ORNAMENTS = [
+  { u: 0.5157, v: 0.9355, kind: "star" }, // Stella dorata in cima
+  { u: 0.6124, v: 0.7597, kind: "red"  }, // Pallina 1 in alto a destra
+  { u: 0.3027, v: 0.6581, kind: "gold" }, // Pallina 2 medio-alta sinistra
+  { u: 0.4125, v: 0.4986, kind: "red"  }, // Pallina 3 centro-sinistra
+  { u: 0.7797, v: 0.4722, kind: "gold" }, // Pallina 4 centro-destra
+  { u: 0.4765, v: 0.4051, kind: "gold" }, // Pallina 5 centro
+  { u: 0.8242, v: 0.3422, kind: "red"  }, // Pallina 6 medio-bassa destra
+  { u: 0.1864, v: 0.3137, kind: "red"  }, // Pallina 7 medio-bassa sinistra
+  { u: 0.4465, v: 0.2822, kind: "red"  }, // Pallina 8 basso-centro
+  { u: 0.8490, v: 0.2212, kind: "gold" }, // Pallina 9 bassa destra
+  { u: 0.1459, v: 0.1837, kind: "gold" }, // Pallina 10 bassa sinistra
+  { u: 0.0976, v: 0.0556, kind: "red"  }, // Pallina 11 angolo basso sinistra
+  { u: 0.8843, v: 0.0475, kind: "red"  }, // Pallina 12 angolo basso destra
 ];
 
 export function createNightAndTreeLights(scene, lights) {
-  // 1) Velo Blu-Notte attorno alla camera (scurisce omogeneamente Passthrough + stanza)
+  // 1) Velo Sera Bilanciato (~38% blu sera, uniforme su stanza reale e oggetti)
   const nightMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0x040818),
+    color: new THREE.Color(0x070e24),
     transparent: true,
     opacity: 0,
     side: THREE.BackSide,
@@ -67,12 +96,12 @@ export function createNightAndTreeLights(scene, lights) {
     depthWrite: false,
   });
   const nightDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 16, 12), nightMat);
-  nightDome.renderOrder = 2; // Sotto neve (renderOrder 4) e lucine albero (renderOrder 5)!
+  nightDome.renderOrder = 2; // Sotto neve (renderOrder 4) e luci stella/palline (renderOrder 5)!
   nightDome.frustumCulled = false;
   nightDome.visible = false;
   scene.add(nightDome);
 
-  // Salva colori e intensità originali delle luci di giorno della stanza
+  // Salva colori e intensità originali di giorno
   const orig = {
     hemiIntensity: lights.hemi.intensity,
     hemiSky: lights.hemi.color.clone(),
@@ -82,22 +111,18 @@ export function createNightAndTreeLights(scene, lights) {
     fillIntensity: lights.fillLight.intensity,
     rimIntensity: lights.rimLight.intensity,
   };
-  const nightSkyCol = new THREE.Color(0x4b6cb7);
-  const nightGroundCol = new THREE.Color(0x162038);
-  const nightDirCol = new THREE.Color(0x7aa2f7);
+  const eveSkyCol = new THREE.Color(0xc8d8f8);
+  const eveGroundCol = new THREE.Color(0x94a3c4);
+  const eveDirCol = new THREE.Color(0xffe8c2);
 
   let nightLevel = 0;
   let elapsed = 0;
   const _camPos = new THREE.Vector3();
 
-  // Stato lucine attaccate all'Albero Koala (inizializzate appena l'albero è in scena)
-  let treeRig = null; // { parent, points, mat, lightMain, lightAccent, treeMats }
+  let treeRig = null; // { parent, points, mat, starLight }
   const _v = new THREE.Vector3();
-  const _n = new THREE.Vector3();
   const _localBox = new THREE.Box3();
   const _localSize = new THREE.Vector3();
-  const _emissiveWarm = new THREE.Color(0x3b2610);
-  const _emissiveZero = new THREE.Color(0x000000);
 
   function attachToTree(treeEntry) {
     if (!treeEntry?.group) return;
@@ -106,135 +131,96 @@ export function createNightAndTreeLights(scene, lights) {
     const root = treeEntry.variantRoots?.[0];
     if (!root) return;
 
-    // Calcola bounds locali dell'albero nello spazio di treeEntry.group
     treeEntry.group.updateWorldMatrix(true, true);
     const invGroup = new THREE.Matrix4().copy(treeEntry.group.matrixWorld).invert();
     _localBox.makeEmpty();
 
-    const candidates = [];
-    const treeMats = [];
-    const seenMats = new Set();
-
+    // Campiona la superficie della mesh principale dell'albero (Mesh_0) per agganciare Z esatto
+    const pts = [];
+    let primaryMesh = null;
     root.traverse((obj) => {
       if (!obj.isMesh || !obj.visible) return;
       if (obj.material && obj.material.colorWrite === false) return;
+      if (!primaryMesh || obj.name === "Mesh_0") primaryMesh = obj;
+    });
 
-      const matArr = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of matArr) {
-        if (m && m.emissive && !seenMats.has(m)) {
-          seenMats.add(m);
-          treeMats.push({ mat: m, origEmissive: m.emissive.clone() });
-        }
-      }
-
-      const geo = obj.geometry;
-      const posAttr = geo?.attributes?.position;
+    const scanObj = (obj) => {
+      const posAttr = obj.geometry?.attributes?.position;
       if (!posAttr) return;
-      const nrmAttr = geo?.attributes?.normal;
       const toGroup = new THREE.Matrix4().multiplyMatrices(invGroup, obj.matrixWorld);
-      const nrmMat = new THREE.Matrix3().getNormalMatrix(toGroup);
-
-      // Campiona fino a ~2500 vertici per mesh (velocissimo, <2ms)
-      const step = Math.max(1, Math.floor(posAttr.count / 2500));
+      const step = Math.max(1, Math.floor(posAttr.count / 6000));
       for (let i = 0; i < posAttr.count; i += step) {
         _v.fromBufferAttribute(posAttr, i).applyMatrix4(toGroup);
         _localBox.expandByPoint(_v);
-        if (nrmAttr) {
-          _n.fromBufferAttribute(nrmAttr, i).applyMatrix3(nrmMat).normalize();
-        } else {
-          _n.set(_v.x, 0.2, _v.z).normalize();
-        }
-        candidates.push({ x: _v.x, y: _v.y, z: _v.z, nx: _n.x, ny: _n.y, nz: _n.z });
+        pts.push({ x: _v.x, y: _v.y, z: _v.z });
       }
-    });
-
-    if (candidates.length === 0) return;
-    _localBox.getSize(_localSize);
-    const minY = _localBox.min.y;
-    const maxY = _localBox.max.y;
-    const treeH = Math.max(_localSize.y, 0.01);
-    const cx = (_localBox.min.x + _localBox.max.x) * 0.5;
-    const cz = (_localBox.min.z + _localBox.max.z) * 0.5;
-
-    // 1) Trova la punta più alta per la Stella dorata!
-    let topPt = candidates[0];
-    for (let i = 1; i < candidates.length; i++) {
-      if (candidates[i].y > topPt.y) topPt = candidates[i];
-    }
-
-    // 2) Filtra i punti sui rami (sopra il 14% inferiore del tronco, preferendo il guscio esterno)
-    const branchPts = candidates.filter((p) => {
-      const hFrac = (p.y - minY) / treeH;
-      if (hFrac < 0.14 || hFrac > 0.94) return false;
-      const rad = Math.hypot(p.x - cx, p.z - cz);
-      const expectedR = _localSize.x * 0.45 * (1.0 - hFrac * 0.72);
-      return rad >= expectedR * 0.38;
-    });
-
-    // Mescola deterministicamente (Fisher-Yates con LCG semplice così le lucine restano sempre uguali!)
-    let seed = 1337;
-    const rand = () => {
-      seed = (seed * 16807) % 2147483647;
-      return (seed - 1) / 2147483646;
     };
-    for (let i = branchPts.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      const tmp = branchPts[i];
-      branchPts[i] = branchPts[j];
-      branchPts[j] = tmp;
-    }
 
-    // Seleziona ~85 punti ben distanziati tra loro sui rami + 1 stella in cima
-    const picked = [];
-    const minSpacing = treeH * 0.082;
-    const minSpacingSq = minSpacing * minSpacing;
-    const pushOut = treeH * 0.018;
+    if (primaryMesh) scanObj(primaryMesh);
+    else root.traverse((o) => { if (o.isMesh && o.visible) scanObj(o); });
 
-    for (let i = 0; i < branchPts.length && picked.length < 85; i++) {
-      const p = branchPts[i];
-      const px = p.x + p.nx * pushOut;
-      const py = p.y + p.ny * pushOut;
-      const pz = p.z + p.nz * pushOut;
-      let tooClose = false;
-      for (let k = 0; k < picked.length; k++) {
-        const dx = px - picked[k].x;
-        const dy = py - picked[k].y;
-        const dz = pz - picked[k].z;
-        if (dx * dx + dy * dy + dz * dz < minSpacingSq) {
-          tooClose = true;
-          break;
-        }
-      }
-      if (!tooClose) picked.push({ x: px, y: py, z: pz, isStar: false });
-    }
+    if (pts.length === 0) return;
+    _localBox.getSize(_localSize);
+    const minX = _localBox.min.x;
+    const minY = _localBox.min.y;
+    const w = Math.max(_localSize.x, 0.01);
+    const h = Math.max(_localSize.y, 0.01);
+    const frontFallbackZ = _localBox.max.z * 0.65;
 
-    // Aggiungi la stella luminosa dorata in cima all'albero!
-    picked.push({ x: topPt.x, y: topPt.y + treeH * 0.025, z: topPt.z, isStar: true });
-
-    const count = picked.length;
+    const count = TREE_ORNAMENTS.length;
     const posArr = new Float32Array(count * 3);
     const colArr = new Float32Array(count * 3);
     const sizeArr = new Float32Array(count);
     const phaseArr = new Float32Array(count);
+    const isStarArr = new Float32Array(count);
+
+    let starPos = new THREE.Vector3(minX + w * 0.515, minY + h * 0.935, frontFallbackZ);
 
     for (let i = 0; i < count; i++) {
-      const p = picked[i];
-      posArr[i * 3] = p.x;
-      posArr[i * 3 + 1] = p.y;
-      posArr[i * 3 + 2] = p.z;
-      if (p.isStar) {
-        colArr[i * 3] = 1.0;
-        colArr[i * 3 + 1] = 0.88;
-        colArr[i * 3 + 2] = 0.35;
-        sizeArr[i] = 0.058;
-        phaseArr[i] = 0.2;
+      const orn = TREE_ORNAMENTS[i];
+      const tx = minX + orn.u * w;
+      const ty = minY + orn.v * h;
+
+      // Trova il punto più frontale (max Z) reale dell'albero vicino a (tx, ty)
+      let bestZ = -1e9;
+      const searchR = Math.max(w, h) * 0.048;
+      const searchRSq = searchR * searchR;
+      for (let k = 0; k < pts.length; k++) {
+        const dx = pts[k].x - tx;
+        const dy = pts[k].y - ty;
+        if (dx * dx + dy * dy <= searchRSq && pts[k].z > bestZ) {
+          bestZ = pts[k].z;
+        }
+      }
+      const tz = (bestZ > -1e8 ? bestZ : frontFallbackZ) + h * 0.018;
+
+      posArr[i * 3] = tx;
+      posArr[i * 3 + 1] = ty;
+      posArr[i * 3 + 2] = tz;
+
+      if (orn.kind === "star") {
+        colArr[i * 3] = 1.00;
+        colArr[i * 3 + 1] = 0.85;
+        colArr[i * 3 + 2] = 0.28;
+        sizeArr[i] = 0.095;
+        phaseArr[i] = 0.0;
+        isStarArr[i] = 1.0;
+        starPos.set(tx, ty, tz + h * 0.04);
+      } else if (orn.kind === "red") {
+        colArr[i * 3] = 1.00;
+        colArr[i * 3 + 1] = 0.22;
+        colArr[i * 3 + 2] = 0.16;
+        sizeArr[i] = 0.044;
+        phaseArr[i] = i * 1.37;
+        isStarArr[i] = 0.0;
       } else {
-        const c = FESTIVE_COLORS[i % FESTIVE_COLORS.length];
-        colArr[i * 3] = c[0];
-        colArr[i * 3 + 1] = c[1];
-        colArr[i * 3 + 2] = c[2];
-        sizeArr[i] = 0.022 + rand() * 0.012;
-        phaseArr[i] = rand() * 10.0;
+        // gold
+        colArr[i * 3] = 1.00;
+        colArr[i * 3 + 1] = 0.78;
+        colArr[i * 3 + 2] = 0.20;
+        sizeArr[i] = 0.042;
+        phaseArr[i] = i * 1.73 + 0.5;
+        isStarArr[i] = 0.0;
       }
     }
 
@@ -243,10 +229,11 @@ export function createNightAndTreeLights(scene, lights) {
     geo.setAttribute("aColor", new THREE.BufferAttribute(colArr, 3));
     geo.setAttribute("aSize", new THREE.BufferAttribute(sizeArr, 1));
     geo.setAttribute("aPhase", new THREE.BufferAttribute(phaseArr, 1));
+    geo.setAttribute("aIsStar", new THREE.BufferAttribute(isStarArr, 1));
 
     const mat = new THREE.ShaderMaterial({
-      vertexShader: BULB_VERT,
-      fragmentShader: BULB_FRAG,
+      vertexShader: ORNAMENT_VERT,
+      fragmentShader: ORNAMENT_FRAG,
       uniforms: {
         uTime: { value: 0 },
         uIntensity: { value: 0 },
@@ -258,20 +245,16 @@ export function createNightAndTreeLights(scene, lights) {
     });
 
     const points = new THREE.Points(geo, mat);
-    points.renderOrder = 5; // Sopra il velo notte (2) e la neve (4)!
+    points.renderOrder = 5; // Sopra velo sera (2) e neve (4)!
     points.visible = false;
     treeEntry.group.add(points);
 
-    // 2 luci puntiformi calde sull'albero che illuminano i rami e i 7 koala nel buio!
-    const lightMain = new THREE.PointLight(0xffcf75, 0, 2.6, 1.4);
-    lightMain.position.set(cx, minY + treeH * 0.55, cz + _localSize.z * 0.75);
-    treeEntry.group.add(lightMain);
+    // Luce calda morbida SOLO attorno alla stella in cima (senza sporcare i colori dei koala!)
+    const starLight = new THREE.PointLight(0xffd778, 0, 1.8, 1.5);
+    starLight.position.copy(starPos);
+    treeEntry.group.add(starLight);
 
-    const lightAccent = new THREE.PointLight(0xff7799, 0, 1.9, 1.6);
-    lightAccent.position.set(cx - _localSize.x * 0.35, minY + treeH * 0.38, cz + _localSize.z * 0.55);
-    treeEntry.group.add(lightAccent);
-
-    treeRig = { parent: treeEntry.group, points, mat, lightMain, lightAccent, treeMats };
+    treeRig = { parent: treeEntry.group, points, mat, starLight };
   }
 
   function update(dt, active, camera, treeEntry) {
@@ -279,30 +262,29 @@ export function createNightAndTreeLights(scene, lights) {
     elapsed += safeDt;
 
     const target = active ? 1.0 : 0.0;
-    const speed = active ? 0.45 : 0.55; // ~2 secondi di dissolvenza morbida da film
+    const speed = active ? 0.50 : 0.60;
     if (nightLevel < target) nightLevel = Math.min(target, nightLevel + safeDt * speed);
     else if (nightLevel > target) nightLevel = Math.max(target, nightLevel - safeDt * speed);
 
-    // Collega automaticamente le lucine appena l'Albero Koala è presente in stanza
     if (treeEntry) attachToTree(treeEntry);
 
-    // 1) Velo Blu-Notte sulla stanza reale + abbassamento luci 3D della stanza
+    // 1) Atmosfera Sera bilanciata:
+    //    Velo sera dolce (~38%) + luci 3D mantenute alte (~88%) -> ZERO oggetti neri!
     const isNight = nightLevel > 0.002;
     nightDome.visible = isNight;
     if (isNight && camera) {
       camera.getWorldPosition(_camPos);
       nightDome.position.copy(_camPos);
-      // Curva morbida smoothstep per entrata/uscita cinematografica
       const s = nightLevel * nightLevel * (3 - 2 * nightLevel);
-      nightMat.opacity = s * 0.56;
+      nightMat.opacity = s * 0.38;
 
-      lights.hemi.intensity = THREE.MathUtils.lerp(orig.hemiIntensity, 0.30, s);
-      lights.hemi.color.copy(orig.hemiSky).lerp(nightSkyCol, s * 0.85);
-      lights.hemi.groundColor.copy(orig.hemiGround).lerp(nightGroundCol, s * 0.85);
-      lights.dirLight.intensity = THREE.MathUtils.lerp(orig.dirIntensity, 0.20, s);
-      lights.dirLight.color.copy(orig.dirColor).lerp(nightDirCol, s * 0.8);
-      lights.fillLight.intensity = THREE.MathUtils.lerp(orig.fillIntensity, 0.12, s);
-      lights.rimLight.intensity = THREE.MathUtils.lerp(orig.rimIntensity, 0.22, s);
+      lights.hemi.intensity = THREE.MathUtils.lerp(orig.hemiIntensity, orig.hemiIntensity * 0.88, s);
+      lights.hemi.color.copy(orig.hemiSky).lerp(eveSkyCol, s * 0.45);
+      lights.hemi.groundColor.copy(orig.hemiGround).lerp(eveGroundCol, s * 0.45);
+      lights.dirLight.intensity = THREE.MathUtils.lerp(orig.dirIntensity, orig.dirIntensity * 0.88, s);
+      lights.dirLight.color.copy(orig.dirColor).lerp(eveDirCol, s * 0.35);
+      lights.fillLight.intensity = THREE.MathUtils.lerp(orig.fillIntensity, orig.fillIntensity * 0.86, s);
+      lights.rimLight.intensity = THREE.MathUtils.lerp(orig.rimIntensity, orig.rimIntensity * 0.92, s);
     } else if (!isNight) {
       lights.hemi.intensity = orig.hemiIntensity;
       lights.hemi.color.copy(orig.hemiSky);
@@ -313,23 +295,13 @@ export function createNightAndTreeLights(scene, lights) {
       lights.rimLight.intensity = orig.rimIntensity;
     }
 
-    // 2) Lucine Multicolor + Luce Calda sull'Albero Koala!
+    // 2) Solo Stella dorata + 12 Palline vere illuminate sull'Albero Koala!
     if (treeRig) {
       const s = nightLevel * nightLevel * (3 - 2 * nightLevel);
       treeRig.points.visible = s > 0.005;
       treeRig.mat.uniforms.uTime.value = elapsed;
       treeRig.mat.uniforms.uIntensity.value = s;
-
-      // Leggero respiro caldo delle luci puntiformi dell'albero
-      const pulse = 0.92 + 0.08 * Math.sin(elapsed * 2.1);
-      treeRig.lightMain.intensity = s * 2.8 * pulse;
-      treeRig.lightAccent.intensity = s * 1.15 * (0.9 + 0.1 * Math.cos(elapsed * 1.7));
-
-      // Leggero bagliore caldo sui rami e sui koala così emergono vivi dal buio!
-      for (let i = 0; i < treeRig.treeMats.length; i++) {
-        const tm = treeRig.treeMats[i];
-        tm.mat.emissive.copy(tm.origEmissive).lerp(_emissiveWarm, s * 0.65);
-      }
+      treeRig.starLight.intensity = s * 1.45 * (0.94 + 0.06 * Math.sin(elapsed * 2.2));
     }
   }
 
