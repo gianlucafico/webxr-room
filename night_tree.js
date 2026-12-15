@@ -41,7 +41,7 @@ export function createNightAndTreeLights(scene, lights) {
   let elapsed = 0;
   const _camPos = new THREE.Vector3();
 
-  let treeRig = null; // { root, glowMesh, glowMat, starLight }
+  let treeRig = null; // { root, glowMesh, glowMat, starLight, midWarmLight, koalaMats }
 
   function attachToTree(treeEntry) {
     const root = treeEntry?.variantRoots?.[0];
@@ -49,10 +49,25 @@ export function createNightAndTreeLights(scene, lights) {
     if (treeRig && treeRig.root === root) return;
 
     let primaryMesh = null;
+    const koalaMats = [];
+    const seenMats = new Set();
     root.traverse((obj) => {
       if (!obj.isMesh || !obj.visible) return;
       if (obj.material && obj.material.colorWrite === false) return;
       if (!primaryMesh || obj.name === "Mesh_0") primaryMesh = obj;
+      const matArr = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of matArr) {
+        if (m && m.map && !seenMats.has(m)) {
+          seenMats.add(m);
+          // Usa la propria texture (m.map) come emissiveMap calda per schiarire naturalmente
+          // koala e rami con la luce diffusa di stella/palline (mantenendo neri gli occhietti e le ombre!)
+          m.emissive = new THREE.Color(0xffcfa0);
+          m.emissiveMap = m.map;
+          m.emissiveIntensity = 0;
+          m.needsUpdate = true;
+          koalaMats.push(m);
+        }
+      }
     });
     if (!primaryMesh || !primaryMesh.geometry) return;
 
@@ -85,11 +100,16 @@ export function createNightAndTreeLights(scene, lights) {
     glowMesh.visible = false;
     primaryMesh.add(glowMesh);
 
-    const starLight = new THREE.PointLight(0xffd26a, 0, 1.8, 1.5);
-    starLight.position.set(0.0020, 0.4346, 0.08);
+    // 2 luci calde diffuse sull'albero: oro caldo dalla stella + ambra-rosso caldo dalle palline sui koala!
+    const starLight = new THREE.PointLight(0xffd26a, 0, 2.2, 1.4);
+    starLight.position.set(0.0020, 0.4346, 0.16);
     root.add(starLight);
 
-    treeRig = { root, glowMesh, glowMat, starLight };
+    const midWarmLight = new THREE.PointLight(0xffaa6e, 0, 2.4, 1.4);
+    midWarmLight.position.set(0.0, -0.06, 0.34);
+    root.add(midWarmLight);
+
+    treeRig = { root, glowMesh, glowMat, starLight, midWarmLight, koalaMats };
   }
 
   function update(dt, active, camera, treeEntry) {
@@ -134,7 +154,12 @@ export function createNightAndTreeLights(scene, lights) {
       treeRig.glowMesh.visible = s > 0.005;
       // Opacità calibrata (0.85) senza tone-mapping -> rosso rubino vivo e oro caldo puro (ZERO rosa/sbiadito!)
       treeRig.glowMat.opacity = s * 0.85 * pulse;
-      treeRig.starLight.intensity = s * 0.80 * pulse;
+      treeRig.starLight.intensity = s * 1.55 * pulse;
+      treeRig.midWarmLight.intensity = s * 2.15 * (0.94 + 0.06 * Math.cos(elapsed * 1.8));
+      // Luce calda diffusa naturale sui 7 koala e sui rami (mantenendo intatti i contrasti e i neri!)
+      for (let i = 0; i < treeRig.koalaMats.length; i++) {
+        treeRig.koalaMats[i].emissiveIntensity = s * 0.52 * pulse;
+      }
     }
   }
 
