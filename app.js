@@ -2461,13 +2461,13 @@ function getLeftGrip() {
 }
 
 function startWristSurpriseSequence(entry) {
-  scheduleJingleStart(15.0);
+  scheduleJingleStart(10.0);
   jingleSnowTimer = setTimeout(() => {
     jingleSnowTimer = null;
     if (!entry.wornOnWrist) return;
     skylight.setEnabled(true, roomPlanes, getCurrentSnowEmitters());
     refreshSkylightButtonVisual();
-  }, 15000);
+  }, 10000);
 }
 
 function toggleWearWristWatch(assetId, flyDuration = 1.05) {
