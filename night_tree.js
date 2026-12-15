@@ -2,13 +2,65 @@ import * as THREE from "three";
 
 // ============================================================================
 // Atmosfera Notte Compensata (velo 72% sul soggiorno luminoso)
-// + Accensione 3D NATIVA sulle nuove mesh geometricamente perfette di albero_koala_v3.glb:
+// + Accensione 3D VOLUMETRICA (ShaderMaterial sferico/sfaccettato, mai piatto!):
 //   - renderOrder 2: nightDome (velo blu-notte 72%)
 //   - renderOrder 3: warmTreeOverlays (calda luce natalizia diffusa sui 7 Koala e rami)
 //   - renderOrder 4: Neve bianca luminosa
-//   - renderOrder 5: Star_3D (oro caldo puro) + Ornaments_Red_3D (rosso rubino puro)
-//                    + Ornaments_Gold_3D (oro caldo puro), tutti toneMapped: false!
+//   - renderOrder 5: Star_3D (faccette 3D d'oro), Ornaments_Red_3D & Ornaments_Gold_3D
+//                    (sfere di vetro 3D con shading sferico + riflesso cristallino!)
 // ============================================================================
+
+const ORNAMENT_3D_VERT = /* glsl */ `
+  varying vec3 vNormalV;
+  varying vec3 vViewPos;
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalV = normalize(normalMatrix * normal);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const ORNAMENT_3D_FRAG = /* glsl */ `
+  precision mediump float;
+  uniform vec3 uColor;
+  uniform vec3 uCoreColor;
+  uniform float uIntensity;
+  uniform float uIsStar;
+  varying vec3 vNormalV;
+  varying vec3 vViewPos;
+
+  void main() {
+    if (uIntensity <= 0.005) discard;
+    vec3 N = normalize(vNormalV);
+    vec3 V = normalize(vViewPos);
+    vec3 L = normalize(vec3(0.38, 0.62, 0.72));
+    vec3 H = normalize(L + V);
+
+    float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    float ndotl = clamp(dot(N, L), 0.0, 1.0);
+
+    if (uIsStar > 0.5) {
+      // Stella 3D sfaccettata: contrasto netto tra le faccette + bordo dorato vivo
+      float facet = 0.36 + 0.64 * ndotl;
+      float spec = pow(clamp(dot(N, H), 0.0, 1.0), 28.0) * 0.45;
+      vec3 col = uColor * facet + uCoreColor * spec;
+      gl_FragColor = vec4(col * uIntensity, 1.0);
+    } else {
+      // Pallina di vetro 3D accesa dall'interno:
+      // centro convesso luminoso -> bordi curvi più scuri e profondi -> riflesso vitreo nitido!
+      float sphereGrad = pow(ndotv, 0.75) * (0.48 + 0.52 * ndotl);
+      float innerGlow = pow(ndotv, 2.2) * 0.32;
+      float glassSpec = pow(clamp(dot(N, H), 0.0, 1.0), 42.0) * 0.65;
+      float rimGlass = pow(1.0 - ndotv, 3.2) * 0.22;
+
+      vec3 col = uColor * (0.16 + 0.92 * sphereGrad)
+               + uCoreColor * (innerGlow + glassSpec)
+               + uColor * rimGlass;
+      gl_FragColor = vec4(col * uIntensity, 1.0);
+    }
+  }
+`;
 
 export function createNightAndTreeLights(scene, lights) {
   const nightMat = new THREE.MeshBasicMaterial({
@@ -62,18 +114,28 @@ export function createNightAndTreeLights(scene, lights) {
     for (const obj of meshes) {
       const name = obj.name || "";
 
-      // Nuove mesh 3D perfette: Stella 3D, 15 Palline Rosse, 4 Palline Oro!
+      // Nuove mesh 3D perfette con ShaderMaterial VOLUMETRICO (mantiene al 100% la forma sferica/sfaccettata!)
       if (name === "Star_3D" || name === "Ornaments_Red_3D" || name === "Ornaments_Gold_3D") {
         const isStar = name === "Star_3D";
         const isRed = name === "Ornaments_Red_3D";
-        const colHex = isStar ? 0xffcb38 : (isRed ? 0xf51c16 : 0xffbe28);
-        const maxOp = isStar ? 0.78 : (isRed ? 0.86 : 0.82);
+        const baseCol = isStar
+          ? new THREE.Color(0xffc428)
+          : (isRed ? new THREE.Color(0xee1612) : new THREE.Color(0xf6b21a));
+        const coreCol = isStar
+          ? new THREE.Color(0xfff4c2)
+          : (isRed ? new THREE.Color(0xff9870) : new THREE.Color(0xfff0b5));
+        const maxInt = isStar ? 0.92 : (isRed ? 1.05 : 0.98);
 
-        // Overlay luminoso puro SOPRA il velo notte (toneMapped: false -> zero rosa/sbiadito!)
-        const glowMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(colHex),
+        const glowMat = new THREE.ShaderMaterial({
+          vertexShader: ORNAMENT_3D_VERT,
+          fragmentShader: ORNAMENT_3D_FRAG,
+          uniforms: {
+            uColor: { value: baseCol },
+            uCoreColor: { value: coreCol },
+            uIntensity: { value: 0 },
+            uIsStar: { value: isStar ? 1.0 : 0.0 },
+          },
           transparent: true,
-          opacity: 0,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
           depthTest: true,
@@ -87,7 +149,7 @@ export function createNightAndTreeLights(scene, lights) {
         gm.renderOrder = 5;
         gm.visible = false;
         obj.add(gm);
-        glowItems.push({ mesh: gm, mat: glowMat, maxOp, phase: isStar ? 0.0 : (isRed ? 1.2 : 2.5) });
+        glowItems.push({ mesh: gm, mat: glowMat, maxInt, phase: isStar ? 0.0 : (isRed ? 1.2 : 2.5) });
         continue;
       }
 
@@ -176,7 +238,7 @@ export function createNightAndTreeLights(scene, lights) {
         const g = treeRig.glowItems[i];
         g.mesh.visible = vis;
         const p = 0.91 + 0.09 * Math.sin(elapsed * 2.2 + g.phase);
-        g.mat.opacity = s * g.maxOp * p;
+        g.mat.uniforms.uIntensity.value = s * g.maxInt * p;
       }
 
       treeRig.starLight.intensity = s * 1.2 * basePulse;
