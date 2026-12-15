@@ -1813,9 +1813,24 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
         const gbox = new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center));
         gaze = createGaze(wrapper, gbox, assetDef.gaze);
       }
+      // Cilindro ellittico invisibile (depth-only) dentro il cinturino dell'orologio da polso:
+      // quando è indossato nasconde la parte posteriore del cinturino dietro al polso reale in Passthrough!
+      let wristOccluder = null;
+      if (assetDef.wearableWrist) {
+        const cylGeo = new THREE.CylinderGeometry(1, 1, 1.70 * maxDim, 32, 1, false);
+        cylGeo.rotateZ(Math.PI / 2); // asse lungo X (braccio/polso)
+        cylGeo.scale(1, 0.398 * maxDim, 0.278 * maxDim); // ellisse anatomica esatta dentro al cinturino (0 clipping)
+        wristOccluder = new THREE.Mesh(cylGeo, occluderDepthMat);
+        wristOccluder.position.set(-0.10 * maxDim, -0.007 * maxDim, -0.072 * maxDim);
+        wristOccluder.renderOrder = -10;
+        wristOccluder.visible = false; // attivo solo mentre l'orologio è indossato al polso!
+        wrapper.add(wristOccluder);
+      }
+
       const entryObj = {
         gaze,
         lenticular: lenticularObj,
+        wristOccluder,
         def: assetDef,
         group: wrapper,
         baseScale,
@@ -2319,6 +2334,7 @@ function updateHandAttachedWatch(dt) {
       e.group.position.copy(_handWristLocalPos);
       e.group.quaternion.copy(_handWristQuat);
       e.group.scale.setScalar(wristScale);
+      if (e.wristOccluder) e.wristOccluder.visible = true;
       e.group.updateMatrixWorld(true);
       if (!e.wornOnHand) {
         e.wornOnHand = true;
@@ -2481,6 +2497,7 @@ function toggleWearWristWatch(assetId, flyDuration = 1.05) {
     pulseHaptics(0.65, 90);
     setStatus(target.isHand ? "⌚ Orologio agganciato al tuo polso... ✨" : "⌚ Orologio in arrivo sul polso... ✨", "#c4b5fd");
   } else {
+    if (entry.wristOccluder) entry.wristOccluder.visible = false;
     watchDetachCooldown = 3.2; // 3.2s per allontanare la mano senza che si riattacchi subito!
     stopJingle(0.6);
     skylight.setEnabled(false, roomPlanes, getCurrentSnowEmitters());
@@ -2559,6 +2576,7 @@ function updateWatchFlyAnim(dt) {
         entry.group.quaternion.copy(a.targetLocalQuat);
         entry.group.scale.setScalar(a.wristScale);
       }
+      if (entry.wristOccluder) entry.wristOccluder.visible = true;
       watchFlyAnim = null;
       pulseHaptics(0.85, 130);
       // La sequenza sorpresa (15s -> musica/notte/neve/albero -> +25s freccia) parte SOLO da quando si attacca al polso!
