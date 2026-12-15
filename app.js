@@ -2659,10 +2659,10 @@ for (let i = 0; i < 2; i++) {
 
   controllers.push(controller);
 
-  // Hand tracking nativo (mesh mani virtuali visibile per verificare l'aggancio solidale dell'orologio)
+  // Hand tracking nativo (mesh grigia nascosta in Passthrough così vedi le tue mani reali!)
   const hand = renderer.xr.getHand(i);
   const handModel = handModelFactory.createHandModel(hand, "mesh");
-  handModel.visible = true;
+  handModel.visible = false;
   hand.add(handModel);
   hand.addEventListener("connected", (e) => {
     hand.userData.handedness = e.data?.handedness || "";
