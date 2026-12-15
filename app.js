@@ -7,7 +7,7 @@ import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=8";
 import { createLenticularFrame } from "./lenticular.js?v=4";
-import { createNightAndTreeLights } from "./night_tree.js?v=12";
+import { createNightAndTreeLights } from "./night_tree.js?v=13";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -2303,15 +2303,15 @@ function toggleWearWristWatch(assetId) {
     };
     entry.wornOnWrist = true;
     pulseHaptics(0.65, 90);
-    scheduleJingleStart(1.0);
-    // 1 secondo dopo il click (insieme a Jingle Bell Rock!) accende anche la neve dalle plafoniere!
+    scheduleJingleStart(15.0);
+    // 15 secondi dopo il click (insieme a Jingle Bell Rock!) accende notte, albero e neve dalle plafoniere!
     jingleSnowTimer = setTimeout(() => {
       jingleSnowTimer = null;
       if (!entry.wornOnWrist) return;
       skylight.setEnabled(true, roomPlanes, getCurrentSnowEmitters());
       refreshSkylightButtonVisual();
-    }, 1000);
-    setStatus("⌚ Orologio in arrivo sul polso... 🎵❄️", "#c4b5fd");
+    }, 15000);
+    setStatus("⌚ Orologio in arrivo sul polso... ✨", "#c4b5fd");
   } else {
     stopJingle(0.6);
     skylight.setEnabled(false, roomPlanes, getCurrentSnowEmitters());
