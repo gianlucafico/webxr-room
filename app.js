@@ -2187,7 +2187,7 @@ function makeWristQuat(colXArr, rollDeg = 0) {
   const cy = new THREE.Vector3().crossVectors(cz, cx).normalize();
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(cx, cy, cz));
 }
-const _wristLocalPos = new THREE.Vector3(-0.052, 0.068, 0.090);
+const _wristLocalPos = new THREE.Vector3(-0.052, 0.068, 0.072);
 const _wristQuat = makeWristQuat([0, -0.75, -0.66], 0);
 
 let watchFlyAnim = null; // { assetId, dir: "toWrist"|"toHome", t, duration, leftGrip, startPos, startQuat, startScale, wristScale }
