@@ -1,6 +1,17 @@
 [
   { "id": "quadro_rosso",    "label": "Quadro Rosso",      "file": "./assets/quadro_rosso_perfetto.glb?v=3", "size": 0.55 },
-  { "id": "quadro_albero",   "label": "Quadro Albero 5P",  "file": "./assets/quadro_albero_5pannelli.glb",     "altFile": "./assets/quadro_albero_foto3.glb?v=1", "altFile2": "./assets/quadro_albero_foto2.glb?v=1", "size": 0.78 },
+  { "id": "quadro_albero",   "label": "Quadro Albero 5P",  "file": "./assets/quadro_albero_5pannelli.glb",
+    "altFiles": [
+      "./assets/quadro_albero_foto3.glb?v=1",
+      "./assets/01_bacio_mosaico_3pannelli.glb?v=1",
+      "./assets/02_montagna_5pannelli.glb?v=1",
+      "./assets/08_verticali_4quadretti.glb?v=1",
+      "./assets/03_versailles_3pannelli_oro.glb?v=1",
+      "./assets/04_venezia_3pannelli.glb?v=1",
+      "./assets/05_tramonto_mare_4pannelli.glb?v=1",
+      "./assets/06_vicolo_cappello_3pannelli.glb?v=1",
+      "./assets/07_siviglia_coppia_5pannelli.glb?v=1"
+    ], "size": 0.78 },
   { "id": "quadro_marilyn",  "label": "Marilyn",           "file": "./assets/quadro_marilyn_foto.glb?v=2",     "altFile": "./assets/quadro_marilyn_4pannelli.glb?v=1", "size": 0.78 },
   { "id": "cornice_oro",     "label": "Cornice Oro",       "file": "./assets/cornice_oro_foto.glb",
     "altFiles": [
