@@ -5,8 +5,9 @@ import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
-import { createSkylightAndSnow } from "./skylight.js?v=7";
+import { createSkylightAndSnow } from "./skylight.js?v=8";
 import { createLenticularFrame } from "./lenticular.js?v=4";
+import { createNightAndTreeLights } from "./night_tree.js?v=1";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -281,6 +282,7 @@ scene.add(fillLight);
 const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.65);
 rimLight.position.set(-1.2, 1.8, -1.4);
 scene.add(rimLight);
+const nightTree = createNightAndTreeLights(scene, { hemi, dirLight, fillLight, rimLight });
 
 // ============================================================================
 // 4. Libreria Fluttuante + Persistenza Posizione (localStorage + WebXR Anchors)
@@ -3586,6 +3588,7 @@ renderer.setAnimationLoop((time, frame) => {
     }
   }
   skylight.update(dt, roomPlanes, false, isLocked("skylight"), _snowZones, _snowEmitters);
+  nightTree.update(dt, skylight.isEnabled(), renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera, placedAssets.get("albero_koala"));
 
   if (renderer.xr.isPresenting) {
     renderer.render(scene, camera);

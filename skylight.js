@@ -139,7 +139,7 @@ export function createSkylightAndSnow(scene) {
   const snowPoints = new THREE.Points(snowGeo, snowMat);
   snowPoints.frustumCulled = false;
   snowPoints.visible = false;
-  snowPoints.renderOrder = 3;
+  snowPoints.renderOrder = 4;
   scene.add(snowPoints);
 
   let enabled = false;
