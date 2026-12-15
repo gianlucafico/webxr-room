@@ -2204,15 +2204,15 @@ function makeWristQuat(colXArr, rollDeg = 0) {
 const _wristLocalPos = new THREE.Vector3(-0.052, 0.068, 0.072);
 const _wristQuat = makeWristQuat([0, -0.75, -0.66], 0);
 
-// Posizione e orientamento ESATTI sull'articolazione reale del polso sinistro (WebXR Hand Tracking!)
-// In W3C WebXR Hand Spec (mano sinistra): -Z = verso dita, +Z = verso gomito, +Y = dorso polso, +X = lato pollice
+// Posizione e orientamento ESATTI all'inizio della mano sinistra (joint "wrist" = base della mano virtuale!)
+// In W3C WebXR Hand Spec (mano sinistra): -Z = verso dita, +Z = verso gomito, +Y = dorso mano, +X = lato pollice
 // Orologio GLB: +X = asse braccio/foro cinturino (-Z_wrist), +Z = quadrante (+Y_wrist), +Y = ore 12 (-X_wrist)
-const _handWristLocalPos = new THREE.Vector3(0.0, 0.004, 0.036);
+const _handWristLocalPos = new THREE.Vector3(0.0, 0.004, 0.0);
 const _handWristQuat = new THREE.Quaternion().setFromRotationMatrix(
   new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(0, 0, -1), // +X orologio lungo il braccio verso le dita
+    new THREE.Vector3(0, 0, -1), // +X orologio lungo la mano verso le dita
     new THREE.Vector3(-1, 0, 0), // +Y orologio (ore 12) verso lato mignolo (in alto quando guardi l'ora!)
-    new THREE.Vector3(0, 1, 0)   // +Z orologio (quadrante) esce dal dorso del polso
+    new THREE.Vector3(0, 1, 0)   // +Z orologio (quadrante) esce dal dorso della mano
   )
 );
 
@@ -2242,51 +2242,23 @@ const _hAxZ = new THREE.Vector3();
 const _hBasis = new THREE.Matrix4();
 
 /**
- * Calcola posa stabile del polso sinistro usando i 4 punti ossei solidi del dorso mano
- * (wrist, middle/index/pinky metacarpal) -> elimina i salti di roll del singolo joint wrist!
+ * Calcola la posa ESATTA 1:1 del joint "wrist" (inizio della mano virtuale sinistra),
+ * così l'orologio combacia al millimetro e si muove in modo 100% solidale con la mano virtuale.
  */
 function computeStableHandWatchPose(hand, outPos, outQuat) {
   const jW = hand?.joints?.wrist;
   if (!jW) return false;
+  jW.updateWorldMatrix(true, false);
   jW.getWorldPosition(_hW);
   if (_hW.lengthSq() < 1e-4) return false;
 
   const jM = hand.joints["middle-finger-metacarpal"] || hand.joints["middle-finger-phalanx-proximal"];
-  const jI = hand.joints["index-finger-metacarpal"] || hand.joints["index-finger-phalanx-proximal"];
-  const jP = hand.joints["pinky-finger-metacarpal"] || hand.joints["pinky-finger-phalanx-proximal"];
+  if (jM) jM.getWorldPosition(_hM);
+  else _hM.copy(_hW);
 
-  let usedBones = false;
-  if (jM && jI && jP) {
-    jM.getWorldPosition(_hM);
-    jI.getWorldPosition(_hI);
-    jP.getWorldPosition(_hP);
-    if (_hM.lengthSq() > 1e-4 && _hI.lengthSq() > 1e-4 && _hP.lengthSq() > 1e-4) {
-      _hAxX.subVectors(_hM, _hW);
-      if (_hAxX.lengthSq() > 1e-6) {
-        _hAxX.normalize();
-        // Da indice verso mignolo (+Y orologio = ore 12 in alto sulla mano sinistra!)
-        _hAxY.subVectors(_hP, _hI);
-        _hAxY.addScaledVector(_hAxX, -_hAxY.dot(_hAxX));
-        if (_hAxY.lengthSq() > 1e-6) {
-          _hAxY.normalize();
-          // +Z orologio (quadrante) = axX x axY -> esce dritto dal dorso della mano sinistra!
-          _hAxZ.crossVectors(_hAxX, _hAxY).normalize();
-          _hAxY.crossVectors(_hAxZ, _hAxX).normalize();
-          _hBasis.makeBasis(_hAxX, _hAxY, _hAxZ);
-          outQuat.setFromRotationMatrix(_hBasis);
-          // 3.6 cm indietro verso l'avambraccio, 0.4 cm sul dorso del polso
-          outPos.copy(_hW).addScaledVector(_hAxX, -0.036).addScaledVector(_hAxZ, 0.004);
-          usedBones = true;
-        }
-      }
-    }
-  }
-  if (!usedBones) {
-    jW.updateWorldMatrix(true, false);
-    outPos.copy(_handWristLocalPos).applyMatrix4(jW.matrixWorld);
-    jW.getWorldQuaternion(_wGripQuat);
-    outQuat.copy(_wGripQuat).multiply(_handWristQuat);
-  }
+  outPos.copy(_handWristLocalPos).applyMatrix4(jW.matrixWorld);
+  jW.getWorldQuaternion(_wGripQuat);
+  outQuat.copy(_wGripQuat).multiply(_handWristQuat);
   return true;
 }
 
@@ -2335,40 +2307,24 @@ function updateHandAttachedWatch(dt) {
     }
 
     const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
+    const jW = hand.joints?.wrist;
 
-    // Se era sul controller e hai poggiato i controller passando alle mani -> stacca in scene e aggancia al polso reale!
-    if (!e.wornOnHand || e.group.parent !== scene) {
-      scene.add(e.group);
-      e.group.position.copy(_stablePos);
-      e.group.quaternion.copy(_stableQuat);
+    // Aggancio rigido 1:1 direttamente come figlio del joint "wrist" (inizio della mano virtuale):
+    // ZERO ritardo, ZERO deriva, 100% solidale con la mesh della mano virtuale!
+    if (jW) {
+      jW.updateWorldMatrix(true, false);
+      if (e.group.parent !== jW) {
+        jW.add(e.group);
+      }
+      e.group.position.copy(_handWristLocalPos);
+      e.group.quaternion.copy(_handWristQuat);
       e.group.scale.setScalar(wristScale);
+      e.group.updateMatrixWorld(true);
       if (!e.wornOnHand) {
         e.wornOnHand = true;
-        setStatus("⌚ Orologio agganciato e stabilizzato sul polso reale!", "#c4b5fd");
+        setStatus("⌚ Orologio agganciato in modo solidale all'inizio della mano!", "#c4b5fd");
       }
-      continue;
     }
-
-    // Filtro adattivo anti-tremolio (One-Euro style):
-    // - A polso fermo: smorza 10x il jitter delle telecamere Quest 3 (fermo come una roccia!)
-    // - In movimento rapido: alza la reattività così segue subito il braccio senza ritardo!
-    const dist = e.group.position.distanceTo(_stablePos);
-    const ang = e.group.quaternion.angleTo(_stableQuat);
-
-    // Zona morta micro-jitter (< 1.5mm e < 1.2°) per fermezza assoluta quando guardi l'ora
-    if (dist < 0.0015 && ang < 0.02) continue;
-
-    const speedPos = THREE.MathUtils.clamp((dist - 0.002) / 0.035, 0, 1);
-    const speedRot = THREE.MathUtils.clamp((ang - 0.025) / 0.35, 0, 1);
-    const ratePos = THREE.MathUtils.lerp(4.5, 26.0, speedPos);
-    const rateRot = THREE.MathUtils.lerp(3.5, 20.0, speedRot);
-
-    const aPos = 1.0 - Math.exp(-ratePos * safeDt);
-    const aRot = 1.0 - Math.exp(-rateRot * safeDt);
-
-    e.group.position.lerp(_stablePos, aPos);
-    e.group.quaternion.slerp(_stableQuat, aRot);
-    e.group.scale.setScalar(wristScale);
   }
 }
 
@@ -2583,11 +2539,20 @@ function updateWatchFlyAnim(dt) {
 
     if (a.t >= 1) {
       if (a.isHandTarget) {
-        // In modalità mani resta in scene e viene guidato dal filtro stabilizzatore adattivo!
-        scene.add(entry.group);
-        entry.group.position.copy(_wTargetPos);
-        entry.group.quaternion.copy(_wTargetQuat);
-        entry.group.scale.setScalar(a.wristScale);
+        // Aggancio diretto 1:1 sul joint "wrist" (inizio mano virtuale) -> 100% solidale!
+        const jW = a.targetNode?.joints?.wrist;
+        if (jW) {
+          jW.add(entry.group);
+          entry.group.position.copy(_handWristLocalPos);
+          entry.group.quaternion.copy(_handWristQuat);
+          entry.group.scale.setScalar(a.wristScale);
+          entry.group.updateMatrixWorld(true);
+        } else {
+          scene.add(entry.group);
+          entry.group.position.copy(_wTargetPos);
+          entry.group.quaternion.copy(_wTargetQuat);
+          entry.group.scale.setScalar(a.wristScale);
+        }
       } else {
         a.targetNode.add(entry.group);
         entry.group.position.copy(a.targetLocalPos);
@@ -2694,10 +2659,10 @@ for (let i = 0; i < 2; i++) {
 
   controllers.push(controller);
 
-  // Hand tracking nativo (mesh grigia nascosta in Passthrough così vedi le tue mani reali!)
+  // Hand tracking nativo (mesh mani virtuali visibile per verificare l'aggancio solidale dell'orologio)
   const hand = renderer.xr.getHand(i);
   const handModel = handModelFactory.createHandModel(hand, "mesh");
-  handModel.visible = false;
+  handModel.visible = true;
   hand.add(handModel);
   hand.addEventListener("connected", (e) => {
     hand.userData.handedness = e.data?.handedness || "";
