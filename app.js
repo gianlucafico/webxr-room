@@ -7,7 +7,7 @@ import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
 import { createSkylightAndSnow } from "./skylight.js?v=8";
 import { createLenticularFrame } from "./lenticular.js?v=4";
-import { createNightAndTreeLights } from "./night_tree.js?v=10";
+import { createNightAndTreeLights } from "./night_tree.js?v=11";
 
 // ============================================================================
 // 1. Catalogo Fotolibri (puoi personalizzarlo aggiungendo foto reali in books.json)
@@ -1000,7 +1000,7 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
       pos: posArr,
       rotY,
       scale: entry.scaleFactor,
-      ...(entry.dims ? { dims: [...entry.dims], isOccluder: !!entry.def.isOccluder, isSnowZone: !!entry.def.isSnowZone, isSnowEmitter: !!entry.def.isSnowEmitter } : {}),
+      ...(entry.dims ? { dims: [...entry.dims], isOccluder: !!entry.def.isOccluder, isSnowZone: !!entry.def.isSnowZone, isSnowEmitter: !!entry.def.isSnowEmitter, isGiftTarget: !!entry.def.isGiftTarget } : {}),
       ...(anchorRel ? { anchorRel } : {}),
       ...(calibRel ? { calibRel } : {}),
       ...(roomRel ? { roomRel } : {}),
@@ -1257,15 +1257,11 @@ function buildCatalogPanel() {
   refreshLockButtonVisual("koala");
   catalogGroup.add(koalaLockBtn);
   catalogGroup.add(makeActionButton("✋ Sposta Menu", 0.105, -0.462 - extraY, 0.010, "grabCatalog", 0.195));
-  // Riga Neve dalle Plafoniere (senza cielo!) + pulsante per aggiungere plafoniere emitter
-  skylightBtnMesh = makeActionButton("❄️ Neve", -0.128, -0.534 - extraY, 0.010, "toggleSkylight", 0.148);
+  // Riga Neve + Plafoniera + Segnaposto Regalo (per la freccia 3D magica!)
+  skylightBtnMesh = makeActionButton("❄️ Neve", -0.135, -0.534 - extraY, 0.010, "toggleSkylight", 0.132);
   catalogGroup.add(skylightBtnMesh);
-  const skyLockBtn = makeActionButton("🔓", -0.028, -0.534 - extraY, 0.010, "toggleLock", 0.044);
-  skyLockBtn.userData.lockKey = "skylight";
-  lockBtnMeshes.set("skylight", skyLockBtn);
-  refreshLockButtonVisual("skylight");
-  catalogGroup.add(skyLockBtn);
-  catalogGroup.add(makeActionButton("💡 + Plafoniera", 0.105, -0.534 - extraY, 0.010, "addSnowEmitter", 0.195, 0x0369a1));
+  catalogGroup.add(makeActionButton("💡 + Plafoniera", 0.000, -0.534 - extraY, 0.010, "addSnowEmitter", 0.128, 0x0369a1));
+  catalogGroup.add(makeActionButton("🎁 Segnaposto", 0.135, -0.534 - extraY, 0.010, "addGiftTarget", 0.132, 0xb45309));
 
   // Riga Maschere Invisibili (Verdi = nascondi oggetti, Viola = posa neve)
   catalogGroup.add(makeActionButton("🧱 + Maschera", -0.135, -0.606 - extraY, 0.010, "addOccluder", 0.132));
@@ -1441,6 +1437,8 @@ const snowZoneEdgeMat = new THREE.LineBasicMaterial({ color: 0xc084fc });
 const snowZoneSnapEdgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
 const emitterGuideMat = new THREE.MeshBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.32, depthWrite: false });
 const emitterEdgeMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc });
+const giftGuideMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.42, depthWrite: false });
+const giftEdgeMat = new THREE.LineBasicMaterial({ color: 0xfde047 });
 const _snowZones = [];
 const _snowEmitters = [];
 const _szZoneBox = new THREE.Box3();
@@ -1581,7 +1579,7 @@ function resolveSnowZone(entry) {
   const overlapping = [];
   if (allowHeightmap) {
     for (const other of placedAssets.values()) {
-      if (other.def?.isOccluder || other.def?.isSnowZone || other.def?.isSnowEmitter || other.def?.wearableWrist) continue;
+      if (other.def?.isOccluder || other.def?.isSnowZone || other.def?.isSnowEmitter || other.def?.isGiftTarget || other.def?.wearableWrist) continue;
       if (!other.group?.visible) continue;
       const root = other.variantRoots?.[other.variantIndex || 0];
       if (!root || !root.visible) continue;
@@ -1617,7 +1615,7 @@ function resolveSnowZone(entry) {
 
 function refreshOccluderGuides() {
   for (const entry of placedAssets.values()) {
-    if (!entry.def.isOccluder && !entry.def.isSnowZone && !entry.def.isSnowEmitter) continue;
+    if (!entry.def.isOccluder && !entry.def.isSnowZone && !entry.def.isSnowEmitter && !entry.def.isGiftTarget) continue;
     if (entry.guideMesh) entry.guideMesh.visible = occluderGuidesVisible;
     if (entry.edgeMesh) entry.edgeMesh.visible = occluderGuidesVisible;
     if (entry.hitMesh) entry.hitMesh.visible = occluderGuidesVisible;
@@ -1641,10 +1639,11 @@ function updateOccluderBox(entry) {
 }
 
 function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
-  const isEmitter = kind === "emitter" || customId?.startsWith("emitter_") || !!savedPose?.isSnowEmitter;
-  const isSnow = !isEmitter && (kind === "snowzone" || customId?.startsWith("snowzone_") || !!savedPose?.isSnowZone);
-  const prefix = isEmitter ? "emitter_" : (isSnow ? "snowzone_" : "occluder_");
-  let id = customId;
+  const isGift = kind === "gift" || customId === "gift_target" || !!savedPose?.isGiftTarget;
+  const isEmitter = !isGift && (kind === "emitter" || customId?.startsWith("emitter_") || !!savedPose?.isSnowEmitter);
+  const isSnow = !isGift && !isEmitter && (kind === "snowzone" || customId?.startsWith("snowzone_") || !!savedPose?.isSnowZone);
+  const prefix = isGift ? "gift_target" : (isEmitter ? "emitter_" : (isSnow ? "snowzone_" : "occluder_"));
+  let id = customId || (isGift ? "gift_target" : null);
   if (!id) {
     let n = 1;
     while (placedAssets.has(`${prefix}${n}`)) n++;
@@ -1652,9 +1651,12 @@ function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
   }
   if (placedAssets.has(id)) {
     selectedAssetId = id;
+    occluderGuidesVisible = true;
+    refreshOccluderGuides();
+    if (isGift) setStatus("🎁 Segnaposto selezionato! Spostalo dove nascondi il regalo poi Guide: OFF", "#fde047");
     return placedAssets.get(id);
   }
-  const defaultDims = isEmitter ? [0.80, 0.06, 0.45] : (isSnow ? [1.2, 0.12, 0.70] : [1.2, 0.85, 0.75]);
+  const defaultDims = isGift ? [0.18, 0.18, 0.18] : (isEmitter ? [0.80, 0.06, 0.45] : (isSnow ? [1.2, 0.12, 0.70] : [1.2, 0.85, 0.75]));
   const dims = (savedPose && Array.isArray(savedPose.dims) && savedPose.dims.length === 3)
     ? savedPose.dims.map((v) => Math.max(0.01, Math.min(6.0, Number(v) || 1)))
     : defaultDims;
@@ -1663,14 +1665,14 @@ function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
   const unitGeo = new THREE.BoxGeometry(1, 1, 1);
 
   let depthMesh = null;
-  if (!isSnow && !isEmitter) {
+  if (!isSnow && !isEmitter && !isGift) {
     depthMesh = new THREE.Mesh(unitGeo, occluderDepthMat);
     depthMesh.renderOrder = -10;
     wrapper.add(depthMesh);
   }
 
-  const gMat = isEmitter ? emitterGuideMat : (isSnow ? snowZoneGuideMat : occluderGuideMat);
-  const eMat = isEmitter ? emitterEdgeMat : (isSnow ? snowZoneEdgeMat : occluderEdgeMat);
+  const gMat = isGift ? giftGuideMat : (isEmitter ? emitterGuideMat : (isSnow ? snowZoneGuideMat : occluderGuideMat));
+  const eMat = isGift ? giftEdgeMat : (isEmitter ? emitterEdgeMat : (isSnow ? snowZoneEdgeMat : occluderEdgeMat));
   const guideMesh = new THREE.Mesh(unitGeo, gMat);
   guideMesh.renderOrder = 5;
   guideMesh.visible = occluderGuidesVisible;
@@ -1692,15 +1694,15 @@ function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
     wrapper.position.fromArray(savedPose.pos);
     wrapper.rotation.y = savedPose.rotY || 0;
   } else {
-    wrapper.position.set(0, isEmitter ? 2.35 : (isSnow ? 0.55 : 0.85), -1.25);
+    wrapper.position.set(0, isGift ? 0.85 : (isEmitter ? 2.35 : (isSnow ? 0.55 : 0.85)), -1.25);
   }
 
   scene.add(wrapper);
-  const label = isEmitter
-    ? `💡 Plafoniera ${id.replace("emitter_", "")}`
-    : (isSnow ? `❄️ Posa Neve ${id.replace("snowzone_", "")}` : `🧱 Maschera ${id.replace("occluder_", "")}`);
+  const label = isGift
+    ? "🎁 Segnaposto Regalo"
+    : (isEmitter ? `💡 Plafoniera ${id.replace("emitter_", "")}` : (isSnow ? `❄️ Posa Neve ${id.replace("snowzone_", "")}` : `🧱 Maschera ${id.replace("occluder_", "")}`));
   const entryObj = {
-    def: { id, label, isOccluder: !isSnow && !isEmitter, isSnowZone: isSnow, isSnowEmitter: isEmitter },
+    def: { id, label, isOccluder: !isSnow && !isEmitter && !isGift, isSnowZone: isSnow, isSnowEmitter: isEmitter, isGiftTarget: isGift },
     group: wrapper,
     baseScale: 1,
     scaleFactor: 1,
@@ -1717,7 +1719,10 @@ function spawnOccluder(customId = null, savedPose = null, kind = "occluder") {
     occluderGuidesVisible = true;
     refreshOccluderGuides();
     saveAssetPose(id);
-    setStatus(`${label} aggiunta! Posizionala poi premi Guide: OFF`, isEmitter ? "#7dd3fc" : (isSnow ? "#d8b4fe" : "#86efac"));
+    setStatus(
+      isGift ? "🎁 Segnaposto creato! Mettilo dove c'è il regalo, poi Guide: OFF e Salva Stanza" : `${label} aggiunta! Posizionala poi premi Guide: OFF`,
+      isGift ? "#fde047" : (isEmitter ? "#7dd3fc" : (isSnow ? "#d8b4fe" : "#86efac"))
+    );
   }
   return entryObj;
 }
@@ -2112,6 +2117,7 @@ function handleAction(hitObj, sourceController = null) {
   else if (action === "addOccluder") spawnOccluder(null, null, "occluder");
   else if (action === "addSnowZone") spawnOccluder(null, null, "snowzone");
   else if (action === "addSnowEmitter") spawnOccluder(null, null, "emitter");
+  else if (action === "addGiftTarget") spawnOccluder("gift_target", null, "gift");
   else if (action === "toggleOccluderGuides") {
     occluderGuidesVisible = !occluderGuidesVisible;
     refreshOccluderGuides();
@@ -3112,6 +3118,10 @@ async function boot() {
   if (saved.assets && Object.keys(saved.assets).length > 0) {
     const loadPromises = [];
     for (const [id, pose] of Object.entries(saved.assets)) {
+      if (id === "gift_target" || pose?.isGiftTarget) {
+        spawnOccluder("gift_target", pose, "gift");
+        continue;
+      }
       if (id.startsWith("emitter_") || pose?.isSnowEmitter) {
         spawnOccluder(id, pose, "emitter");
         continue;
@@ -3588,7 +3598,7 @@ renderer.setAnimationLoop((time, frame) => {
     }
   }
   skylight.update(dt, roomPlanes, false, isLocked("skylight"), _snowZones, _snowEmitters);
-  nightTree.update(dt, skylight.isEnabled(), renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera, placedAssets.get("albero_koala"));
+  nightTree.update(dt, skylight.isEnabled(), renderer.xr.isPresenting ? renderer.xr.getCamera(camera) : camera, placedAssets.get("albero_koala"), placedAssets.get("gift_target"));
 
   if (renderer.xr.isPresenting) {
     renderer.render(scene, camera);
