@@ -2304,17 +2304,37 @@ function getWatchAnchorTarget() {
 
 const _stablePos = new THREE.Vector3();
 const _stableQuat = new THREE.Quaternion();
+const _watchWorldPos = new THREE.Vector3();
+let watchDetachCooldown = 0;
 
 function updateHandAttachedWatch(dt) {
+  const safeDt = Math.min(dt, 0.05);
+  if (watchDetachCooldown > 0) watchDetachCooldown = Math.max(0, watchDetachCooldown - safeDt);
   if (watchFlyAnim) return;
   const hand = getLeftTrackedHand();
   if (!hand) return;
 
   for (const e of placedAssets.values()) {
-    if (!e.def?.wearableWrist || !e.wornOnWrist) continue;
-    const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
+    if (!e.def?.wearableWrist) continue;
 
     if (!computeStableHandWatchPose(hand, _stablePos, _stableQuat)) continue;
+
+    // 1) AGGANCIO AUTOMATICO PER PROSSIMITÀ: appena avvicini la mano/polso sinistro all'orologio (< 16 cm),
+    //    si attacca da solo al polso senza dover pizzicare nulla e fa partire tutta la sequenza!
+    if (!e.wornOnWrist) {
+      if (watchDetachCooldown <= 0 && !handGrab && !catalogGroup.visible) {
+        e.group.getWorldPosition(_watchWorldPos);
+        const distWrist = _watchWorldPos.distanceTo(_stablePos);
+        const distHand = _hM.lengthSq() > 1e-4 ? _watchWorldPos.distanceTo(_hM) : distWrist;
+        if (Math.min(distWrist, distHand) < 0.16) {
+          toggleWearWristWatch(e.def.id, 0.45);
+          return;
+        }
+      }
+      continue;
+    }
+
+    const wristScale = (0.068 / (e.def.size || 0.085)) * e.baseScale;
 
     // Se era sul controller e hai poggiato i controller passando alle mani -> stacca in scene e aggancia al polso reale!
     if (!e.wornOnHand || e.group.parent !== scene) {
@@ -2332,7 +2352,6 @@ function updateHandAttachedWatch(dt) {
     // Filtro adattivo anti-tremolio (One-Euro style):
     // - A polso fermo: smorza 10x il jitter delle telecamere Quest 3 (fermo come una roccia!)
     // - In movimento rapido: alza la reattività così segue subito il braccio senza ritardo!
-    const safeDt = Math.min(dt, 0.05);
     const dist = e.group.position.distanceTo(_stablePos);
     const ang = e.group.quaternion.angleTo(_stableQuat);
 
@@ -2506,6 +2525,7 @@ function toggleWearWristWatch(assetId, flyDuration = 1.05) {
     pulseHaptics(0.65, 90);
     setStatus(target.isHand ? "⌚ Orologio agganciato al tuo polso... ✨" : "⌚ Orologio in arrivo sul polso... ✨", "#c4b5fd");
   } else {
+    watchDetachCooldown = 3.2; // 3.2s per allontanare la mano senza che si riattacchi subito!
     stopJingle(0.6);
     skylight.setEnabled(false, roomPlanes, getCurrentSnowEmitters());
     refreshSkylightButtonVisual();
