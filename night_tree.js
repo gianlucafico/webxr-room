@@ -44,25 +44,26 @@ const ORNAMENT_FRAG = /* glsl */ `
     if (r > 1.0) discard;
 
     if (vIsStar > 0.5) {
-      // Stella dorata in cima: cuore brillante + raggi morbidi a stella
-      float core = smoothstep(0.42, 0.0, r);
-      float halo = pow(smoothstep(1.0, 0.0, r), 2.0);
-      float rayX = exp(-abs(p.y) * 9.5) * smoothstep(1.0, 0.1, abs(p.x));
-      float rayY = exp(-abs(p.x) * 9.5) * smoothstep(1.0, 0.1, abs(p.y));
-      vec2 d = vec2(p.x + p.y, p.x - p.y) * 0.7071;
-      float diag = (exp(-abs(d.y) * 12.0) * smoothstep(0.85, 0.1, abs(d.x))
-                  + exp(-abs(d.x) * 12.0) * smoothstep(0.85, 0.1, abs(d.y))) * 0.55;
-      float rays = max(max(rayX, rayY), diag) * 0.68;
-      vec3 col = mix(vColor, vec3(1.0, 0.99, 0.88), core * 0.90);
-      float alpha = (halo * 0.78 + core * 0.68 + rays) * min(1.0, vTwinkle);
-      gl_FragColor = vec4(col * 1.30, min(alpha, 0.98));
-    } else {
-      // Pallina/mela di Natale accesa dall'interno: bagliore sferico ricco e vivo
-      float core = smoothstep(0.50, 0.0, r);
+      // Stella dorata in cima: oro caldo morbido (non sparato sul bianco!)
+      float core = smoothstep(0.38, 0.0, r);
       float halo = pow(smoothstep(1.0, 0.0, r), 2.1);
-      vec3 col = mix(vColor, vec3(1.0, 0.97, 0.88), core * 0.70);
-      float alpha = (halo * 0.85 + core * 0.58) * min(1.0, vTwinkle);
-      gl_FragColor = vec4(col * (1.1 + core * 0.35), min(alpha, 0.96));
+      float rayX = exp(-abs(p.y) * 10.0) * smoothstep(0.95, 0.1, abs(p.x));
+      float rayY = exp(-abs(p.x) * 10.0) * smoothstep(0.95, 0.1, abs(p.y));
+      vec2 d = vec2(p.x + p.y, p.x - p.y) * 0.7071;
+      float diag = (exp(-abs(d.y) * 12.5) * smoothstep(0.80, 0.1, abs(d.x))
+                  + exp(-abs(d.x) * 12.5) * smoothstep(0.80, 0.1, abs(d.y))) * 0.50;
+      float rays = max(max(rayX, rayY), diag) * 0.50;
+      vec3 col = mix(vColor, vec3(1.0, 0.96, 0.78), core * 0.65);
+      float alpha = (halo * 0.62 + core * 0.45 + rays) * min(1.0, vTwinkle);
+      gl_FragColor = vec4(col * 0.95, min(alpha, 0.88));
+    } else {
+      // Pallina/mela accesa PIENA su tutta la sfera (glow ricco e avvolgente!)
+      float body = smoothstep(0.92, 0.18, r);
+      float core = smoothstep(0.55, 0.0, r);
+      float halo = pow(smoothstep(1.0, 0.0, r), 1.45);
+      vec3 col = mix(vColor * 1.20, vec3(1.0, 0.94, 0.76), core * 0.45);
+      float alpha = (body * 0.65 + halo * 0.55 + core * 0.30) * min(1.0, vTwinkle);
+      gl_FragColor = vec4(col, min(alpha, 0.94));
     }
   }
 `;
@@ -147,27 +148,28 @@ export function createNightAndTreeLights(scene, lights) {
       const it = EXACT_TREE_LIGHTS[i];
       posArr[i * 3] = it.x;
       posArr[i * 3 + 1] = it.y;
-      posArr[i * 3 + 2] = it.z;
+      // Palline posizionate esattamente a filo frontale (+0.008) così il glow copre tutta la sfera senza venire tagliato!
+      posArr[i * 3 + 2] = it.kind === "star" ? it.z : (it.z + 0.008);
 
       if (it.kind === "star") {
         colArr[i * 3] = 1.00;
-        colArr[i * 3 + 1] = 0.86;
-        colArr[i * 3 + 2] = 0.28;
-        sizeArr[i] = 0.088;
+        colArr[i * 3 + 1] = 0.82;
+        colArr[i * 3 + 2] = 0.24;
+        sizeArr[i] = 0.068;
         phaseArr[i] = 0.0;
         isStarArr[i] = 1.0;
       } else if (it.kind === "red") {
         colArr[i * 3] = 1.00;
-        colArr[i * 3 + 1] = 0.20;
-        colArr[i * 3 + 2] = 0.14;
-        sizeArr[i] = 0.048;
+        colArr[i * 3 + 1] = 0.18;
+        colArr[i * 3 + 2] = 0.12;
+        sizeArr[i] = 0.078;
         phaseArr[i] = i * 1.37;
         isStarArr[i] = 0.0;
       } else {
         colArr[i * 3] = 1.00;
-        colArr[i * 3 + 1] = 0.80;
-        colArr[i * 3 + 2] = 0.20;
-        sizeArr[i] = 0.046;
+        colArr[i * 3 + 1] = 0.76;
+        colArr[i * 3 + 2] = 0.18;
+        sizeArr[i] = 0.074;
         phaseArr[i] = i * 1.73 + 0.4;
         isStarArr[i] = 0.0;
       }
@@ -217,22 +219,22 @@ export function createNightAndTreeLights(scene, lights) {
 
     if (treeEntry) attachToTree(treeEntry);
 
-    // 1) Soggiorno più buio (velo 62%) + compensazione luci 3D a ~115% così gli oggetti virtuali NON diventano mai neri!
+    // 1) Soggiorno leggermente più buio (velo 70%) + compensazione luci 3D a ~126% così gli oggetti virtuali NON diventano mai neri!
     const isNight = nightLevel > 0.002;
     nightDome.visible = isNight;
     if (isNight && camera) {
       camera.getWorldPosition(_camPos);
       nightDome.position.copy(_camPos);
       const s = nightLevel * nightLevel * (3 - 2 * nightLevel);
-      nightMat.opacity = s * 0.62;
+      nightMat.opacity = s * 0.70;
 
-      lights.hemi.intensity = THREE.MathUtils.lerp(orig.hemiIntensity, orig.hemiIntensity * 1.15, s);
+      lights.hemi.intensity = THREE.MathUtils.lerp(orig.hemiIntensity, orig.hemiIntensity * 1.26, s);
       lights.hemi.color.copy(orig.hemiSky).lerp(nightTintSky, s * 0.25);
       lights.hemi.groundColor.copy(orig.hemiGround);
-      lights.dirLight.intensity = THREE.MathUtils.lerp(orig.dirIntensity, orig.dirIntensity * 1.12, s);
+      lights.dirLight.intensity = THREE.MathUtils.lerp(orig.dirIntensity, orig.dirIntensity * 1.22, s);
       lights.dirLight.color.copy(orig.dirColor).lerp(nightTintDir, s * 0.25);
-      lights.fillLight.intensity = THREE.MathUtils.lerp(orig.fillIntensity, orig.fillIntensity * 1.15, s);
-      lights.rimLight.intensity = THREE.MathUtils.lerp(orig.rimIntensity, orig.rimIntensity * 1.20, s);
+      lights.fillLight.intensity = THREE.MathUtils.lerp(orig.fillIntensity, orig.fillIntensity * 1.25, s);
+      lights.rimLight.intensity = THREE.MathUtils.lerp(orig.rimIntensity, orig.rimIntensity * 1.30, s);
     } else if (!isNight) {
       lights.hemi.intensity = orig.hemiIntensity;
       lights.hemi.color.copy(orig.hemiSky);
@@ -243,13 +245,13 @@ export function createNightAndTreeLights(scene, lights) {
       lights.rimLight.intensity = orig.rimIntensity;
     }
 
-    // 2) Stella + tutte le 19 Palline/Mele reali dell'Albero Koala
+    // 2) Stella (calda morbida) + tutte le 19 Palline/Mele piene dell'Albero Koala
     if (treeRig) {
       const s = nightLevel * nightLevel * (3 - 2 * nightLevel);
       treeRig.points.visible = s > 0.005;
       treeRig.mat.uniforms.uTime.value = elapsed;
       treeRig.mat.uniforms.uIntensity.value = s;
-      treeRig.starLight.intensity = s * 1.65 * (0.94 + 0.06 * Math.sin(elapsed * 2.2));
+      treeRig.starLight.intensity = s * 0.95 * (0.94 + 0.06 * Math.sin(elapsed * 2.2));
     }
   }
 
