@@ -1,10 +1,10 @@
 import * as THREE from "three";
 
 // ============================================================================
-// Neve 3D Realistica dalle Plafoniere (senza cielo, senza chiazze!)
-// - 1.100 fiocchi cristallini/soffici in 1 sola draw call (THREE.Points)
-// - Nascono dai rettangoli Plafoniera (azzurri) e si diffondono a cono su tutto il soggiorno
-// - Si posano puliti come singoli fiocchi su box viola (e heightmap 3D oggetti!), piani Quest 3 e pavimento
+// Neve 3D Continua dalle Plafoniere (1 sola draw call THREE.Points!)
+// - Pool A (1.400 fiocchi): cadono SEMPRE in flusso continuo (zero buchi / zero ondate!)
+// - Pool B (1.200 fiocchi): singoli fiocchi nitidi posati sulle superfici (zero chiazze!)
+// - Collisione ESATTA (rotazione corretta!) sui box viola + heightmap 3D + pavimento
 // ============================================================================
 
 const SNOW_VERT = /* glsl */ `
@@ -54,20 +54,7 @@ const SNOW_FRAG = /* glsl */ `
   }
 `;
 
-function pointInPolygonXZ(px, pz, poly) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i].x, zi = poly[i].z;
-    const xj = poly[j].x, zj = poly[j].z;
-    const intersect = ((zi > pz) !== (zj > pz)) &&
-      (px < ((xj - xi) * (pz - zi)) / ((zj - zi) || 1e-7) + xi);
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
 export function createSkylightAndSnow(scene) {
-  // Gruppo anchor compatibile con salvataggio/layout esistenti (nessun cielo visibile!)
   const group = new THREE.Group();
   group.position.set(0, 2.45, -0.75);
   group.visible = false;
@@ -80,22 +67,23 @@ export function createSkylightAndSnow(scene) {
   group.add(hitMesh);
   scene.add(group);
 
-  // ==========================================================================
-  // 2.400 fiocchi singoli in 1 sola draw call: nevicata fitta dalle plafoniere,
-  // si posano SOLO sui box viola (e heightmap 3D oggetti!) + pavimento (zero piani fantasma Quest 3!)
-  // ==========================================================================
-  const FLAKE_COUNT = 2400;
-  const positions = new Float32Array(FLAKE_COUNT * 3);
-  const sizes = new Float32Array(FLAKE_COUNT);
-  const alphas = new Float32Array(FLAKE_COUNT);
-  const rots = new Float32Array(FLAKE_COUNT);
-  const seeds = new Float32Array(FLAKE_COUNT);
+  // Pool A = 1.400 fiocchi sempre in caduta continua
+  // Pool B = 1.200 fiocchi posati nitidi (ring buffer, zero chiazze)
+  const FALL_COUNT = 1400;
+  const LAND_COUNT = 1200;
+  const TOTAL_COUNT = FALL_COUNT + LAND_COUNT;
 
-  const flakes = new Array(FLAKE_COUNT);
-  for (let i = 0; i < FLAKE_COUNT; i++) {
+  const positions = new Float32Array(TOTAL_COUNT * 3);
+  const sizes = new Float32Array(TOTAL_COUNT);
+  const alphas = new Float32Array(TOTAL_COUNT);
+  const rots = new Float32Array(TOTAL_COUNT);
+  const seeds = new Float32Array(TOTAL_COUNT);
+
+  const falling = new Array(FALL_COUNT);
+  for (let i = 0; i < FALL_COUNT; i++) {
     const sz = 0.011 + Math.random() * 0.019;
-    flakes[i] = {
-      state: 0,       // 0 = inactive, 1 = falling, 2 = landed cleanly, 3 = melting
+    falling[i] = {
+      active: false,
       vy: 0.19 + sz * 5.8 + Math.random() * 0.12,
       baseSize: sz,
       phase: Math.random() * Math.PI * 2,
@@ -106,15 +94,23 @@ export function createSkylightAndSnow(scene) {
       spreadVz: 0,
       spawnY: 2.45,
       age: 0,
-      landTimer: 0,
-      maxLand: 10 + Math.random() * 9, // Resta posato 10-19s come singolo fiocco nitido
-      meltT: 0,
     };
     alphas[i] = 0;
     sizes[i] = sz;
     rots[i] = Math.random() * Math.PI * 2;
     seeds[i] = Math.random();
   }
+
+  const landedSlots = new Array(LAND_COUNT);
+  for (let j = 0; j < LAND_COUNT; j++) {
+    const idx = FALL_COUNT + j;
+    landedSlots[j] = { active: false, age: 0, maxAge: 14, baseSize: 0.015 };
+    alphas[idx] = 0;
+    sizes[idx] = 0.015;
+    rots[idx] = Math.random() * Math.PI * 2;
+    seeds[idx] = Math.random();
+  }
+  let landCursor = 0;
 
   const snowGeo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(positions, 3);
@@ -151,35 +147,49 @@ export function createSkylightAndSnow(scene) {
   let hasManualPose = false;
   let elapsed = 0;
 
-  const _testPt = new THREE.Vector3();
-  const _horizPlanes = [];
+  function placeLandedFlake(x, y, z, baseSize, rot, seed) {
+    const slotIdx = landCursor;
+    landCursor = (landCursor + 1) % LAND_COUNT;
+    const pIdx = FALL_COUNT + slotIdx;
+    const slot = landedSlots[slotIdx];
 
-  function spawnFlake(i, emitters = [], staggerAbove = false) {
-    const f = flakes[i];
+    positions[pIdx * 3] = x;
+    positions[pIdx * 3 + 1] = y;
+    positions[pIdx * 3 + 2] = z;
+    sizes[pIdx] = baseSize * 0.90;
+    alphas[pIdx] = 0.88;
+    rots[pIdx] = rot;
+    seeds[pIdx] = seed;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 10 + Math.random() * 8; // 10-18s posato pulito, poi svanisce
+    slot.baseSize = baseSize * 0.90;
+  }
+
+  function spawnFlake(i, emitters = [], staggerDist = 0) {
+    const f = falling[i];
     let sx, sy, sz;
 
     if (emitters && emitters.length > 0) {
-      // Distribuisce equamente i fiocchi tra le plafoniere piazzate dall'utente
       const em = emitters[i % emitters.length];
       const w = em.dims[0];
       const h = em.dims[1];
       const d = em.dims[2];
-      // Posizione locale casuale sulla superficie della plafoniera
       const lx = (Math.random() - 0.5) * w;
       const lz = (Math.random() - 0.5) * d;
+      // Local -> World rotation around Y in Three.js: x' = x*c + z*s, z' = -x*s + z*c
       const c = Math.cos(em.rotY);
-      const sn = Math.sin(em.rotY);
-      sx = em.pos.x + lx * c + lz * sn;
-      sz = em.pos.z - lx * sn + lz * c;
+      const s = Math.sin(em.rotY);
+      sx = em.pos.x + lx * c + lz * s;
+      sz = em.pos.z - lx * s + lz * c;
       sy = em.pos.y - h * 0.5;
 
-      // Diffusione ampia a cono morbido verso l'esterno così copre tutto il soggiorno!
       const outAng = Math.random() * Math.PI * 2;
-      const outSpd = Math.pow(Math.random(), 0.65) * 0.42; // raggio diffusione ~1.2-2.2m scendendo!
+      const outSpd = Math.pow(Math.random(), 0.65) * 0.42;
       f.spreadVx = Math.cos(outAng) * outSpd;
       f.spreadVz = Math.sin(outAng) * outSpd;
     } else {
-      // Fallback se non ci sono ancora plafoniere
       const span = 1.6 * scaleFactor;
       sx = group.position.x + (Math.random() - 0.5) * span;
       sy = group.position.y;
@@ -192,13 +202,12 @@ export function createSkylightAndSnow(scene) {
 
     f.spawnY = sy;
     f.age = 0;
-    f.state = 1;
-    f.landTimer = 0;
-    f.meltT = 0;
+    f.active = true;
     f.vy = 0.19 + f.baseSize * 5.8 + Math.random() * 0.12;
 
     positions[i * 3] = sx;
-    positions[i * 3 + 1] = staggerAbove ? sy + Math.random() * 1.15 : sy;
+    // All'accensione distribuisce la partenza in modo uniforme su tutta la colonna (flusso subito continuo!)
+    positions[i * 3 + 1] = staggerDist > 0 ? sy + Math.random() * staggerDist : sy;
     positions[i * 3 + 2] = sz;
     sizes[i] = f.baseSize;
     alphas[i] = 0;
@@ -208,9 +217,10 @@ export function createSkylightAndSnow(scene) {
     enabled = Boolean(on);
     if (enabled) {
       snowPoints.visible = true;
-      for (let i = 0; i < FLAKE_COUNT; i++) {
-        if (flakes[i].state === 0) {
-          spawnFlake(i, emitters, true);
+      for (let i = 0; i < FALL_COUNT; i++) {
+        if (!falling[i].active) {
+          // Stagger uniforme su 2.4m così i 1.400 fiocchi formano subito una colonna continua senza buchi!
+          spawnFlake(i, emitters, 2.4);
         }
       }
     }
@@ -226,7 +236,6 @@ export function createSkylightAndSnow(scene) {
 
     if (!snowPoints.visible) return;
 
-    // Quota pavimento reale Quest 3 (solo "floor", NESSUN piano intermedio fantasma del Quest!)
     let floorY = 0.005;
     if (roomPlanes && roomPlanes.length) {
       const floorPl = roomPlanes.find((p) => p.semanticLabel === "floor");
@@ -237,11 +246,12 @@ export function createSkylightAndSnow(scene) {
     const gustX = Math.sin(elapsed * 0.25) * 0.035;
     const gustZ = Math.cos(elapsed * 0.21) * 0.028;
 
-    for (let i = 0; i < FLAKE_COUNT; i++) {
-      const f = flakes[i];
-      if (f.state === 0) {
+    // 1) Pool A: fiocchi in caduta continua (appena atterrano depositano in Pool B e ripartono subito!)
+    for (let i = 0; i < FALL_COUNT; i++) {
+      const f = falling[i];
+      if (!f.active) {
         if (enabled) {
-          spawnFlake(i, emitters, false);
+          spawnFlake(i, emitters, 0);
           anyAlive = true;
         }
         continue;
@@ -252,119 +262,123 @@ export function createSkylightAndSnow(scene) {
       let fy = positions[idx + 1];
       let fz = positions[idx + 2];
 
-      if (f.state === 1) {
-        const prevY = fy;
-        fy -= f.vy * safeDt;
+      const prevY = fy;
+      fy -= f.vy * safeDt;
 
-        // Finché è ancora in attesa sopra la plafoniera (partenza sfalsata), resta invisibile
-        if (fy > f.spawnY) {
+      // In attesa sopra la plafoniera per distribuzione uniforme del flusso iniziale
+      if (fy > f.spawnY) {
+        if (!enabled) {
+          f.active = false;
+          alphas[i] = 0;
+        } else {
           positions[idx + 1] = fy;
           alphas[i] = 0;
           anyAlive = true;
-          continue;
         }
+        continue;
+      }
 
-        f.age += safeDt;
-        // La spinta di diffusione laterale è più viva appena esce dalla plafoniera e poi si addolcisce!
-        const spreadDecay = Math.exp(-f.age * 0.28);
-        fx += (f.spreadVx * spreadDecay + gustX + Math.sin(elapsed * f.driftFreq + f.phase) * f.driftAmp) * safeDt;
-        fz += (f.spreadVz * spreadDecay + gustZ + Math.cos(elapsed * f.driftFreq * 0.83 + f.phase) * f.driftAmp) * safeDt;
-        rots[i] += f.rotSpeed * safeDt;
+      f.age += safeDt;
+      const spreadDecay = Math.exp(-f.age * 0.28);
+      fx += (f.spreadVx * spreadDecay + gustX + Math.sin(elapsed * f.driftFreq + f.phase) * f.driftAmp) * safeDt;
+      fz += (f.spreadVz * spreadDecay + gustZ + Math.cos(elapsed * f.driftFreq * 0.83 + f.phase) * f.driftAmp) * safeDt;
+      rots[i] += f.rotSpeed * safeDt;
 
-        const fadeIn = Math.min(1.0, (f.spawnY - fy) / 0.22);
-        alphas[i] = fadeIn * 0.92;
+      const fadeIn = Math.min(1.0, (f.spawnY - fy) / 0.22);
+      alphas[i] = fadeIn * 0.92;
 
-        // Controlla atterraggio sui box viola "Posa Neve" (inclusa heightmap 3D su oggetti!)
-        let landed = false;
-        let landY = fy;
-        if (fy < f.spawnY - 0.12 && snowZones && snowZones.length) {
-          for (let s = 0; s < snowZones.length; s++) {
-            const sz = snowZones[s];
-            const w = sz.dims[0];
-            const hBox = sz.dims[1];
-            const d = sz.dims[2];
-            if (sz.heightMap) {
-              const minY = sz.pos.y - hBox * 0.5;
-              const maxY = sz.pos.y + hBox * 0.5;
-              if (prevY < minY - 0.04 || fy > maxY + 0.04) continue;
+      // Controlla atterraggio SOLO sui box viola (con trasformazione World->Local ESATTA!) + pavimento
+      let landed = false;
+      let landY = fy;
+      if (fy < f.spawnY - 0.10 && snowZones && snowZones.length) {
+        for (let s = 0; s < snowZones.length; s++) {
+          const sz = snowZones[s];
+          const w = sz.dims[0];
+          const hBox = sz.dims[1];
+          const d = sz.dims[2];
+          // World -> Local inverse of Three.js rotationY(rotY):
+          // lx = dx*cos(rotY) - dz*sin(rotY), lz = dx*sin(rotY) + dz*cos(rotY)
+          const c = Math.cos(sz.rotY);
+          const sn = Math.sin(sz.rotY);
+
+          if (sz.heightMap) {
+            const minY = sz.pos.y - hBox * 0.5;
+            const maxY = sz.pos.y + hBox * 0.5;
+            if (prevY < minY - 0.04 || fy > maxY + 0.04) continue;
+            const dx = fx - sz.pos.x;
+            const dz = fz - sz.pos.z;
+            const lx = dx * c - dz * sn;
+            const lz = dx * sn + dz * c;
+            if (Math.abs(lx) <= w * 0.5 && Math.abs(lz) <= d * 0.5) {
+              const g = sz.grid;
+              const gx = Math.min(g - 1, Math.max(0, Math.floor((lx / w + 0.5) * g)));
+              const gz = Math.min(g - 1, Math.max(0, Math.floor((lz / d + 0.5) * g)));
+              const surfaceY = sz.heightMap[gx + gz * g];
+              if (surfaceY > -1e5 && prevY >= surfaceY - 0.045 && fy <= surfaceY) {
+                landY = surfaceY + 0.004;
+                landed = true;
+                break;
+              }
+            }
+          } else {
+            const topY = sz.pos.y + hBox * 0.5 + 0.004;
+            if (prevY >= topY - 0.045 && fy <= topY) {
               const dx = fx - sz.pos.x;
               const dz = fz - sz.pos.z;
-              const c = Math.cos(-sz.rotY);
-              const sn = Math.sin(-sz.rotY);
               const lx = dx * c - dz * sn;
               const lz = dx * sn + dz * c;
               if (Math.abs(lx) <= w * 0.5 && Math.abs(lz) <= d * 0.5) {
-                const g = sz.grid;
-                const gx = Math.min(g - 1, Math.max(0, Math.floor((lx / w + 0.5) * g)));
-                const gz = Math.min(g - 1, Math.max(0, Math.floor((lz / d + 0.5) * g)));
-                const surfaceY = sz.heightMap[gx + gz * g];
-                if (surfaceY > -1e5 && prevY >= surfaceY - 0.04 && fy <= surfaceY) {
-                  landY = surfaceY + 0.004;
-                  landed = true;
-                  break;
-                }
-              }
-            } else {
-              const topY = sz.pos.y + hBox * 0.5 + 0.004;
-              if (prevY >= topY - 0.035 && fy <= topY) {
-                const dx = fx - sz.pos.x;
-                const dz = fz - sz.pos.z;
-                const c = Math.cos(-sz.rotY);
-                const sn = Math.sin(-sz.rotY);
-                const lx = dx * c - dz * sn;
-                const lz = dx * sn + dz * c;
-                if (Math.abs(lx) <= w * 0.5 && Math.abs(lz) <= d * 0.5) {
-                  landY = topY;
-                  landed = true;
-                  break;
-                }
+                landY = topY;
+                landed = true;
+                break;
               }
             }
           }
         }
+      }
 
-        // Nessun piano automatico intermedio: oltre ai tuoi box viola, la neve si ferma SOLO sul pavimento!
-        if (!landed && fy <= floorY) {
-          landY = floorY;
-          landed = true;
+      if (!landed && fy <= floorY) {
+        landY = floorY;
+        landed = true;
+      }
+
+      if (landed) {
+        // Deposita nel Pool B (fiocco fermo nitido) e fai RIPARTIRE SUBITO il fiocco dalla plafoniera!
+        placeLandedFlake(fx, landY, fz, f.baseSize, rots[i], seeds[i]);
+        if (enabled) {
+          spawnFlake(i, emitters, 0);
+          anyAlive = true;
+        } else {
+          f.active = false;
+          alphas[i] = 0;
         }
-
-        if (landed) {
-          fy = landY;
-          f.state = 2;
-          f.landTimer = 0;
-          alphas[i] = 0.88;
-          sizes[i] = f.baseSize * 0.92;
-        }
-
+      } else {
         positions[idx] = fx;
         positions[idx + 1] = fy;
         positions[idx + 2] = fz;
         anyAlive = true;
-      } else if (f.state === 2) {
-        // Posato pulito come singolo fiocco sulla superficie / oggetto!
-        f.landTimer += safeDt;
-        if (f.landTimer >= f.maxLand || !enabled) {
-          f.state = 3;
-          f.meltT = 0;
+      }
+    }
+
+    // 2) Pool B: aggiornamento dolce dei fiocchi posati
+    for (let j = 0; j < LAND_COUNT; j++) {
+      const slot = landedSlots[j];
+      if (!slot.active) continue;
+      const pIdx = FALL_COUNT + j;
+      slot.age += enabled ? safeDt : safeDt * 4.5;
+      if (slot.age >= slot.maxAge) {
+        slot.active = false;
+        alphas[pIdx] = 0;
+      } else {
+        const meltWindow = 2.5;
+        if (slot.age > slot.maxAge - meltWindow) {
+          const t = (slot.maxAge - slot.age) / meltWindow;
+          alphas[pIdx] = 0.88 * t;
+          sizes[pIdx] = slot.baseSize * (0.45 + 0.55 * t);
+        } else {
+          alphas[pIdx] = 0.88;
         }
         anyAlive = true;
-      } else if (f.state === 3) {
-        // Scioglimento leggero
-        f.meltT += safeDt * 0.6;
-        if (f.meltT >= 1.0) {
-          if (enabled) {
-            spawnFlake(i, emitters, false);
-            anyAlive = true;
-          } else {
-            f.state = 0;
-            alphas[i] = 0;
-          }
-        } else {
-          alphas[i] = (1.0 - f.meltT) * 0.85;
-          sizes[i] = f.baseSize * (1.0 - f.meltT * 0.55);
-          anyAlive = true;
-        }
       }
     }
 
@@ -372,6 +386,7 @@ export function createSkylightAndSnow(scene) {
     sizeAttr.needsUpdate = true;
     alphaAttr.needsUpdate = true;
     rotAttr.needsUpdate = true;
+    seedAttr.needsUpdate = true;
 
     if (!enabled && !anyAlive) {
       snowPoints.visible = false;

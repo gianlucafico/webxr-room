@@ -5,7 +5,7 @@ import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
-import { createSkylightAndSnow } from "./skylight.js?v=6";
+import { createSkylightAndSnow } from "./skylight.js?v=7";
 import { createLenticularFrame } from "./lenticular.js?v=4";
 
 // ============================================================================
@@ -1460,8 +1460,8 @@ function bakeSnowZoneHeightmap(entry, overlappingAssets) {
   const [w, hBox, d] = entry.dims;
   const minY = pos.y - hBox * 0.5 - 0.04;
   const maxY = pos.y + hBox * 0.5 + 0.04;
-  const cosR = Math.cos(-rotY);
-  const sinR = Math.sin(-rotY);
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
   const invW = GRID / Math.max(w, 0.01);
   const invD = GRID / Math.max(d, 0.01);
   const halfW = w * 0.5;
@@ -1573,18 +1573,23 @@ function resolveSnowZone(entry) {
   _szZoneBox.max.set(pos.x + halfX, pos.y + halfY, pos.z + halfZ);
 
   let sig = `${pos.x.toFixed(2)},${pos.y.toFixed(2)},${pos.z.toFixed(2)},${rotY.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)},${d.toFixed(2)}`;
+  // Un tappetino sottile (altezza <= 20cm) resta SEMPRE piano piatto solido (es. sopra un tavolo o divano!).
+  // Solo i box più alti (> 20cm) che avvolgono un oggetto 3D usano la heightmap 3D della sagoma!
+  const allowHeightmap = h > 0.20;
   const overlapping = [];
-  for (const other of placedAssets.values()) {
-    if (other.def?.isOccluder || other.def?.isSnowZone || other.def?.isSnowEmitter || other.def?.wearableWrist) continue;
-    if (!other.group?.visible) continue;
-    const root = other.variantRoots?.[other.variantIndex || 0];
-    if (!root || !root.visible) continue;
-    const op = other.group.position;
-    if (Math.abs(op.x - pos.x) > halfX + 1.5 || Math.abs(op.z - pos.z) > halfZ + 1.5) continue;
-    _szAssetBox.setFromObject(root);
-    if (_szZoneBox.intersectsBox(_szAssetBox)) {
-      overlapping.push(root);
-      sig += `|${other.def.id}:${op.x.toFixed(2)},${op.y.toFixed(2)},${op.z.toFixed(2)},${other.group.rotation.y.toFixed(2)},${other.scaleFactor.toFixed(2)},${other.variantIndex || 0}`;
+  if (allowHeightmap) {
+    for (const other of placedAssets.values()) {
+      if (other.def?.isOccluder || other.def?.isSnowZone || other.def?.isSnowEmitter || other.def?.wearableWrist) continue;
+      if (!other.group?.visible) continue;
+      const root = other.variantRoots?.[other.variantIndex || 0];
+      if (!root || !root.visible) continue;
+      const op = other.group.position;
+      if (Math.abs(op.x - pos.x) > halfX + 1.5 || Math.abs(op.z - pos.z) > halfZ + 1.5) continue;
+      _szAssetBox.setFromObject(root);
+      if (_szZoneBox.intersectsBox(_szAssetBox)) {
+        overlapping.push(root);
+        sig += `|${other.def.id}:${op.x.toFixed(2)},${op.y.toFixed(2)},${op.z.toFixed(2)},${other.group.rotation.y.toFixed(2)},${other.scaleFactor.toFixed(2)},${other.variantIndex || 0}`;
+      }
     }
   }
 
