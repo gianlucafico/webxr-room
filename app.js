@@ -3501,8 +3501,184 @@ let prevLeftYPressed = false;
 let lastLeftYPressMs = 0;
 let prevLeftXPressed = false;
 let prevLeftStickPressed = false;
+let prevRightAPressed = false;
 let calibP1 = null;
 let activeCalibFrame = null;
+
+// --- Scambio magico casuale degli oggetti 3D sul tasto A (controller destro) ---
+const SHUFFLE_FIXED_IDS = new Set([
+  "quadro_rosso",
+  "quadro_albero",
+  "quadro_marilyn",
+  "cornice_oro",
+  "quadro_lenticolare",
+  "orologio",
+  "orologio_polso",
+  "ventaglio",
+  "albero_koala",
+]);
+
+let shuffleAnims = [];
+const _shufPos = new THREE.Vector3();
+
+function getEntryLocalMetrics(entry) {
+  const activeRoot = entry.variantRoots?.[entry.variantIndex] || entry.variantRoots?.[0];
+  if (activeRoot) {
+    const prevPos = entry.group.position.clone();
+    const prevRot = entry.group.rotation.clone();
+    const prevScale = entry.group.scale.clone();
+    entry.group.position.set(0, 0, 0);
+    entry.group.rotation.set(0, 0, 0);
+    entry.group.scale.setScalar(1);
+    entry.group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(activeRoot);
+    entry.group.position.copy(prevPos);
+    entry.group.rotation.copy(prevRot);
+    entry.group.scale.copy(prevScale);
+    entry.group.updateMatrixWorld(true);
+    if (!box.isEmpty()) {
+      const sz = box.getSize(new THREE.Vector3());
+      return { height: Math.max(sz.y, 0.001), minY: box.min.y };
+    }
+  }
+  if (entry.localBox) {
+    const sz = entry.localBox.getSize(new THREE.Vector3());
+    return { height: Math.max(sz.y, 0.001), minY: entry.localBox.min.y };
+  }
+  return { height: 1.0, minY: -0.5 };
+}
+
+function makeDerangement(n) {
+  const idx = Array.from({ length: n }, (_, i) => i);
+  if (n < 2) return idx;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    for (let i = n - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [idx[i], idx[j]] = [idx[j], idx[i]];
+    }
+    if (idx.every((v, i) => v !== i)) return idx;
+  }
+  // Fallback garantito: shift ciclico di 1
+  return Array.from({ length: n }, (_, i) => (i + 1) % n);
+}
+
+function triggerMagicObjectShuffle() {
+  if (shuffleAnims.length > 0 || grabState) return;
+  const items = [];
+  for (const [id, entry] of placedAssets.entries()) {
+    const d = entry.def;
+    if (!d || SHUFFLE_FIXED_IDS.has(id)) continue;
+    if (d.isOccluder || d.isSnowZone || d.isSnowEmitter || d.isGiftTarget || d.wearableWrist || d.lenticular) continue;
+    if (entry.wornOnWrist || !entry.group.visible) continue;
+    const metrics = getEntryLocalMetrics(entry);
+    const curTotalScale = entry.baseScale * entry.scaleFactor;
+    const worldHeight = metrics.height * curTotalScale;
+    const baseY = entry.group.position.y + metrics.minY * curTotalScale;
+    items.push({
+      id,
+      entry,
+      metrics,
+      slotX: entry.group.position.x,
+      slotZ: entry.group.position.z,
+      slotBaseY: baseY,
+      slotHeight: worldHeight,
+      slotRotY: entry.group.rotation.y,
+    });
+  }
+  if (items.length < 2) {
+    setStatus("Servono almeno 2 statuette nella stanza per scambiarle!", "#fde047");
+    return;
+  }
+
+  const perm = makeDerangement(items.length);
+  shuffleAnims = [];
+  for (let i = 0; i < items.length; i++) {
+    const src = items[i];
+    const dst = items[perm[i]];
+    const targetTotalScale = dst.slotHeight / src.metrics.height;
+    const targetScaleFactor = THREE.MathUtils.clamp(targetTotalScale / src.entry.baseScale, 0.15, 5.0);
+    const clampedTotalScale = src.entry.baseScale * targetScaleFactor;
+    const targetY = dst.slotBaseY - src.metrics.minY * clampedTotalScale;
+
+    const startPos = src.entry.group.position.clone();
+    const targetPos = new THREE.Vector3(dst.slotX, targetY, dst.slotZ);
+    const dist = startPos.distanceTo(targetPos);
+
+    // Curva laterale morbida per evitare che gli oggetti si scontrino a mezz'aria
+    const dirXZ = new THREE.Vector3(targetPos.x - startPos.x, 0, targetPos.z - startPos.z);
+    const sideVec = dirXZ.lengthSq() > 1e-4
+      ? new THREE.Vector3(-dirXZ.z, 0, dirXZ.x).normalize()
+      : new THREE.Vector3(1, 0, 0);
+    const sideAmp = ((i % 2 === 0 ? 1 : -1) * Math.min(0.24, 0.08 + dist * 0.10));
+
+    let dRotY = dst.slotRotY - src.entry.group.rotation.y;
+    while (dRotY > Math.PI) dRotY -= Math.PI * 2;
+    while (dRotY < -Math.PI) dRotY += Math.PI * 2;
+
+    shuffleAnims.push({
+      entry: src.entry,
+      startPos,
+      targetPos,
+      startRotY: src.entry.group.rotation.y,
+      dRotY,
+      startScaleFactor: src.entry.scaleFactor,
+      targetScaleFactor,
+      elapsed: 0,
+      delay: (i / Math.max(items.length - 1, 1)) * 0.20,
+      duration: 1.75 + Math.min(0.65, dist * 0.22),
+      arcHeight: Math.min(0.55, 0.18 + dist * 0.16),
+      sideVec,
+      sideAmp,
+      done: false,
+    });
+  }
+  pulseHaptics(0.6, 80);
+  setStatus(`✨ Scambio magico di ${items.length} oggetti in corso...`, "#c4b5fd");
+}
+
+function updateShuffleAnims(dt) {
+  if (shuffleAnims.length === 0) return;
+  const safeDt = Math.min(dt, 0.05);
+  let allDone = true;
+  for (const a of shuffleAnims) {
+    if (a.done) continue;
+    a.elapsed += safeDt;
+    if (a.elapsed < a.delay) {
+      allDone = false;
+      continue;
+    }
+    const rawT = Math.min(1, (a.elapsed - a.delay) / a.duration);
+    const s = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+    const lift = Math.sin(s * Math.PI);
+
+    _shufPos.lerpVectors(a.startPos, a.targetPos, s);
+    _shufPos.y += lift * a.arcHeight;
+    _shufPos.addScaledVector(a.sideVec, lift * a.sideAmp);
+
+    a.entry.group.position.copy(_shufPos);
+    a.entry.group.rotation.y = a.startRotY + a.dRotY * s;
+    a.entry.scaleFactor = THREE.MathUtils.lerp(a.startScaleFactor, a.targetScaleFactor, s);
+    a.entry.group.scale.setScalar(a.entry.baseScale * a.entry.scaleFactor);
+
+    if (rawT >= 1) {
+      a.entry.group.position.copy(a.targetPos);
+      a.entry.group.rotation.y = a.startRotY + a.dRotY;
+      a.entry.scaleFactor = a.targetScaleFactor;
+      a.entry.group.scale.setScalar(a.entry.baseScale * a.targetScaleFactor);
+      a.done = true;
+    } else {
+      allDone = false;
+    }
+  }
+  if (allDone) {
+    shuffleAnims = [];
+    for (const e of placedAssets.values()) {
+      if (e.def?.isSnowZone) e.snowCache = null;
+    }
+    pulseHaptics(0.45, 55);
+    setStatus("✨ Oggetti scambiati e adattati alle altezze!", "#86efac");
+  }
+}
 
 function applyCalibFrameToRoom(cFrame) {
   const data = readSavedLayout();
@@ -3738,15 +3914,18 @@ renderer.setAnimationLoop((time, frame) => {
     updateHandGestures(dt);
   }
 
-  // Tasti X e Y sul controller sinistro:
-  //   X (2 spigoli): calibrazione fisica a 2 punti (ignora rotazione polso!)
-  //   Y (1 tap / doppio tap): riallinea ad ancora Quest o muri Room Setup
+  // Tasti sui controller:
+  //   Sinistro X (2 spigoli): calibrazione fisica a 2 punti
+  //   Sinistro Y (1 tap / doppio tap): riallinea ad ancora Quest o muri Room Setup
+  //   Sinistro Stick: apri/chiudi menu
+  //   Destro A: scambio magico casuale posizioni + adattamento altezze degli oggetti 3D
   if (renderer.xr.isPresenting) {
     const sess = renderer.xr.getSession();
     const refSpace = renderer.xr.getReferenceSpace();
     let yDown = false;
     let xDown = false;
     let stickDown = false;
+    let rightADown = false;
     let leftSrc = null;
     if (sess) {
       for (const src of sess.inputSources) {
@@ -3755,10 +3934,15 @@ renderer.setAnimationLoop((time, frame) => {
           if (src.gamepad.buttons[5]?.pressed) yDown = true;
           if (src.gamepad.buttons[4]?.pressed) xDown = true;
           if (src.gamepad.buttons[3]?.pressed) stickDown = true;
-          break;
+        } else if (src.handedness === "right" && src.gamepad) {
+          if (src.gamepad.buttons[4]?.pressed) rightADown = true;
         }
       }
     }
+    if (rightADown && !prevRightAPressed) {
+      triggerMagicObjectShuffle();
+    }
+    prevRightAPressed = rightADown;
     if (stickDown && !prevLeftStickPressed) {
       const next = !catalogGroup.visible;
       setCatalogVisible(next);
@@ -3811,6 +3995,7 @@ renderer.setAnimationLoop((time, frame) => {
   updateHandAttachedWatch(dt);
   updateControllerVisibility();
   updateAssetSwaps(dt);
+  updateShuffleAnims(dt);
   _snowZones.length = 0;
   _snowEmitters.length = 0;
   {
