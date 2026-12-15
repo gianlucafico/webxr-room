@@ -81,10 +81,10 @@ export function createSkylightAndSnow(scene) {
   scene.add(group);
 
   // ==========================================================================
-  // 1.100 fiocchi singoli in 1 sola draw call: cadono dalle plafoniere, si diffondono
-  // nel soggiorno e si posano puliti sugli oggetti (zero chiazze!)
+  // 2.400 fiocchi singoli in 1 sola draw call: nevicata fitta dalle plafoniere,
+  // si posano SOLO sui box viola (e heightmap 3D oggetti!) + pavimento (zero piani fantasma Quest 3!)
   // ==========================================================================
-  const FLAKE_COUNT = 1100;
+  const FLAKE_COUNT = 2400;
   const positions = new Float32Array(FLAKE_COUNT * 3);
   const sizes = new Float32Array(FLAKE_COUNT);
   const alphas = new Float32Array(FLAKE_COUNT);
@@ -93,21 +93,21 @@ export function createSkylightAndSnow(scene) {
 
   const flakes = new Array(FLAKE_COUNT);
   for (let i = 0; i < FLAKE_COUNT; i++) {
-    const sz = 0.011 + Math.random() * 0.018;
+    const sz = 0.011 + Math.random() * 0.019;
     flakes[i] = {
       state: 0,       // 0 = inactive, 1 = falling, 2 = landed cleanly, 3 = melting
-      vy: 0.16 + sz * 5.5 + Math.random() * 0.11,
+      vy: 0.19 + sz * 5.8 + Math.random() * 0.12,
       baseSize: sz,
       phase: Math.random() * Math.PI * 2,
-      driftAmp: 0.045 + Math.random() * 0.08,
+      driftAmp: 0.05 + Math.random() * 0.085,
       driftFreq: 0.5 + Math.random() * 0.75,
-      rotSpeed: (Math.random() - 0.5) * 2.0,
+      rotSpeed: (Math.random() - 0.5) * 2.2,
       spreadVx: 0,
       spreadVz: 0,
       spawnY: 2.45,
       age: 0,
       landTimer: 0,
-      maxLand: 12 + Math.random() * 11, // Resta posato 12-23s come singolo fiocco nitido
+      maxLand: 10 + Math.random() * 9, // Resta posato 10-19s come singolo fiocco nitido
       meltT: 0,
     };
     alphas[i] = 0;
@@ -195,10 +195,10 @@ export function createSkylightAndSnow(scene) {
     f.state = 1;
     f.landTimer = 0;
     f.meltT = 0;
-    f.vy = 0.16 + f.baseSize * 5.5 + Math.random() * 0.11;
+    f.vy = 0.19 + f.baseSize * 5.8 + Math.random() * 0.12;
 
     positions[i * 3] = sx;
-    positions[i * 3 + 1] = staggerAbove ? sy + Math.random() * 1.9 : sy;
+    positions[i * 3 + 1] = staggerAbove ? sy + Math.random() * 1.15 : sy;
     positions[i * 3 + 2] = sz;
     sizes[i] = f.baseSize;
     alphas[i] = 0;
@@ -226,24 +226,11 @@ export function createSkylightAndSnow(scene) {
 
     if (!snowPoints.visible) return;
 
-    // Piani orizzontali Quest 3 (escluso soffitto)
-    _horizPlanes.length = 0;
-    const maxEmitterY = (emitters && emitters.length)
-      ? Math.max(...emitters.map((e) => e.pos.y))
-      : group.position.y;
-
+    // Quota pavimento reale Quest 3 (solo "floor", NESSUN piano intermedio fantasma del Quest!)
+    let floorY = 0.005;
     if (roomPlanes && roomPlanes.length) {
-      for (let p = 0; p < roomPlanes.length; p++) {
-        const pl = roomPlanes[p];
-        if (pl.orientation !== "horizontal") continue;
-        if (pl.semanticLabel === "ceiling") continue;
-        if (pl.pos.y >= maxEmitterY - 0.25) continue;
-        if (pl.normal && pl.normal.y < 0.5) continue;
-        _horizPlanes.push(pl);
-      }
-      if (_horizPlanes.length > 1) {
-        _horizPlanes.sort((a, b) => b.pos.y - a.pos.y);
-      }
+      const floorPl = roomPlanes.find((p) => p.semanticLabel === "floor");
+      if (floorPl) floorY = floorPl.pos.y + 0.004;
     }
 
     let anyAlive = false;
@@ -336,33 +323,10 @@ export function createSkylightAndSnow(scene) {
           }
         }
 
-        // Controlla atterraggio sui piani reali Quest 3 e sul pavimento
-        if (!landed && fy < f.spawnY - 0.12) {
-          for (let p = 0; p < _horizPlanes.length; p++) {
-            const pl = _horizPlanes[p];
-            const py = pl.pos.y + 0.004;
-            if (prevY >= py - 0.025 && fy <= py) {
-              let hitPlane = false;
-              if (pl.polygon && pl.polygon.length >= 3 && pl.quatInv) {
-                _testPt.set(fx - pl.pos.x, 0, fz - pl.pos.z).applyQuaternion(pl.quatInv);
-                hitPlane = pointInPolygonXZ(_testPt.x, _testPt.z, pl.polygon);
-              } else {
-                const approxR = Math.sqrt(Math.max(0.2, pl.area || 1.0) / Math.PI);
-                const dx = fx - pl.pos.x;
-                const dz = fz - pl.pos.z;
-                hitPlane = (dx * dx + dz * dz) <= approxR * approxR;
-              }
-              if (hitPlane) {
-                landY = py;
-                landed = true;
-                break;
-              }
-            }
-          }
-          if (!landed && fy <= 0.005) {
-            landY = 0.005;
-            landed = true;
-          }
+        // Nessun piano automatico intermedio: oltre ai tuoi box viola, la neve si ferma SOLO sul pavimento!
+        if (!landed && fy <= floorY) {
+          landY = floorY;
+          landed = true;
         }
 
         if (landed) {

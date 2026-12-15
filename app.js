@@ -5,7 +5,7 @@ import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { createKoala } from "./koala.js?v=15";
 import { createGaze } from "./gaze.js?v=1";
-import { createSkylightAndSnow } from "./skylight.js?v=5";
+import { createSkylightAndSnow } from "./skylight.js?v=6";
 import { createLenticularFrame } from "./lenticular.js?v=4";
 
 // ============================================================================
@@ -2168,6 +2168,7 @@ let jingleLoadPromise = null;
 let jingleSource = null;
 let jingleGain = null;
 let jinglePlayToken = 0;
+let jingleSnowTimer = null;
 
 function ensureJingleAudioCtx() {
   if (!jingleAudioCtx) {
@@ -2202,6 +2203,10 @@ function preloadJingleAudio() {
 
 function stopJingle(fadeSec = 0.5) {
   jinglePlayToken++;
+  if (jingleSnowTimer) {
+    clearTimeout(jingleSnowTimer);
+    jingleSnowTimer = null;
+  }
   if (!jingleSource) return;
   const src = jingleSource;
   const gain = jingleGain;
@@ -2286,9 +2291,18 @@ function toggleWearWristWatch(assetId) {
     entry.wornOnWrist = true;
     pulseHaptics(0.65, 90);
     scheduleJingleStart(1.0);
-    setStatus("⌚ Orologio in arrivo sul polso... 🎵", "#c4b5fd");
+    // 1 secondo dopo il click (insieme a Jingle Bell Rock!) accende anche la neve dalle plafoniere!
+    jingleSnowTimer = setTimeout(() => {
+      jingleSnowTimer = null;
+      if (!entry.wornOnWrist) return;
+      skylight.setEnabled(true, roomPlanes, getCurrentSnowEmitters());
+      refreshSkylightButtonVisual();
+    }, 1000);
+    setStatus("⌚ Orologio in arrivo sul polso... 🎵❄️", "#c4b5fd");
   } else {
     stopJingle(0.6);
+    skylight.setEnabled(false, roomPlanes, getCurrentSnowEmitters());
+    refreshSkylightButtonVisual();
     // Stacca dal polso mantenendo esattamente la posa mondiale corrente, poi vola dolcemente al suo posto!
     const worldPos = new THREE.Vector3();
     const worldQuat = new THREE.Quaternion();
