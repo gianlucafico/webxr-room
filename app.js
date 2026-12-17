@@ -2683,6 +2683,7 @@ let jingleGain = null;
 let jingleAnalyser = null;
 let jingleFreqData = null;
 let jingleStartAudioTime = 0;
+let jingleStartPerfMs = 0;
 let jinglePlayToken = 0;
 let jingleSnowTimer = null;
 
@@ -2776,6 +2777,7 @@ function scheduleJingleStart(delaySec = 1.0) {
       }
     };
     jingleStartAudioTime = startAt;
+    jingleStartPerfMs = performance.now() + rem * 1000;
     src.start(startAt);
     jingleSource = src;
     jingleGain = gain;
@@ -2785,6 +2787,7 @@ function scheduleJingleStart(delaySec = 1.0) {
 let caneDanceBlend = 0;
 let caneBeatAvg = 0.25;
 let caneBeatPulse = 0;
+let caneDanceNotified = false;
 
 function updateCaneMusicDance(dt) {
   const entry = placedAssets.get("cane_ceramica");
@@ -2792,15 +2795,17 @@ function updateCaneMusicDance(dt) {
   if (!pivot) return;
 
   const safeDt = Math.min(dt, 0.05);
-  const songElapsed = (jingleSource && jingleAudioCtx)
-    ? (jingleAudioCtx.currentTime - jingleStartAudioTime)
-    : -1;
+  let songElapsed = -1;
+  if (jingleSource) {
+    const audioElapsed = jingleAudioCtx ? (jingleAudioCtx.currentTime - jingleStartAudioTime) : -1;
+    const perfElapsed = (performance.now() - jingleStartPerfMs) / 1000;
+    songElapsed = Math.max(audioElapsed, perfElapsed);
+  }
   const shouldDance = Boolean(jingleSource && songElapsed >= 2.0);
 
-  const targetBlend = shouldDance ? 1.0 : 0.0;
   caneDanceBlend = shouldDance
-    ? Math.min(1.0, caneDanceBlend + safeDt * 1.0)
-    : Math.max(0.0, caneDanceBlend - safeDt * 1.6);
+    ? Math.min(1.0, caneDanceBlend + safeDt * 1.15)
+    : Math.max(0.0, caneDanceBlend - safeDt * 1.5);
 
   const baseY = pivot.userData.baseY || 0;
   const localH = pivot.userData.localHeight || 1.0;
@@ -2810,36 +2815,46 @@ function updateCaneMusicDance(dt) {
     pivot.rotation.set(0, 0, 0);
     pivot.scale.set(1, 1, 1);
     caneBeatPulse = 0;
+    if (caneDanceNotified) {
+      caneDanceNotified = false;
+      pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 0; });
+    }
     return;
   }
 
-  let bassEnergy = 0.35;
+  if (!caneDanceNotified) {
+    caneDanceNotified = true;
+    pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 3; });
+    setStatus("🐶🎶 Il cane balla a ritmo di Jingle Bell Rock!", "#fde047");
+  }
+
+  let bassEnergy = 0.45;
   if (shouldDance && jingleAnalyser && jingleFreqData) {
     jingleAnalyser.getByteFrequencyData(jingleFreqData);
     let sum = 0;
     for (let i = 0; i < 6; i++) sum += jingleFreqData[i];
     bassEnergy = (sum / (6 * 255));
     caneBeatAvg = THREE.MathUtils.lerp(caneBeatAvg, bassEnergy, 1.0 - Math.exp(-safeDt * 2.8));
-    const transient = THREE.MathUtils.clamp((bassEnergy - caneBeatAvg * 0.90) * 4.2, 0, 1);
-    caneBeatPulse = Math.max(transient, caneBeatPulse * Math.exp(-safeDt * 8.0));
+    const transient = THREE.MathUtils.clamp((bassEnergy - caneBeatAvg * 0.88) * 4.8, 0, 1);
+    caneBeatPulse = Math.max(transient, caneBeatPulse * Math.exp(-safeDt * 7.2));
   } else {
     caneBeatPulse *= Math.exp(-safeDt * 6.0);
   }
 
-  const groove = THREE.MathUtils.clamp(0.35 + bassEnergy * 1.35, 0.25, 1.0);
+  const groove = THREE.MathUtils.clamp(0.72 + bassEnergy * 0.65, 0.72, 1.28);
   const musicTime = Math.max(0, songElapsed);
   const beatPhase = musicTime * Math.PI * 2.0 * 2.0; // ~120 BPM (2 battiti al secondo)
   const swayPhase = beatPhase * 0.5;                 // Dondolio destra-sinistra alternato sul beat
 
   const b = caneDanceBlend * caneDanceBlend * (3 - 2 * caneDanceBlend);
-  const rockZ = Math.sin(swayPhase) * (0.068 + 0.048 * caneBeatPulse) * b * groove;
-  const twistY = Math.sin(swayPhase + 0.35) * (0.11 + 0.07 * caneBeatPulse) * b * groove;
-  const nodX = Math.abs(Math.sin(beatPhase)) * 0.055 * (0.45 + 0.55 * caneBeatPulse) * b * groove;
+  const rockZ = Math.sin(swayPhase) * (0.24 + 0.11 * caneBeatPulse) * b * groove;
+  const twistY = Math.sin(swayPhase + 0.35) * (0.38 + 0.16 * caneBeatPulse) * b * groove;
+  const nodX = Math.abs(Math.sin(beatPhase)) * 0.15 * (0.55 + 0.45 * caneBeatPulse) * b * groove;
 
-  const bounce = Math.abs(Math.sin(beatPhase)) * 0.52 + caneBeatPulse * 0.48;
-  const stretchY = 1.0 + (bounce - 0.32) * 0.075 * b * groove;
-  const squashXZ = 1.0 / Math.sqrt(Math.max(0.85, stretchY));
-  const hop = Math.max(0, Math.sin(beatPhase)) * (0.015 + 0.022 * caneBeatPulse) * localH * b * groove;
+  const bounce = Math.abs(Math.sin(beatPhase)) * 0.55 + caneBeatPulse * 0.45;
+  const stretchY = 1.0 + (bounce - 0.32) * 0.16 * b * groove;
+  const squashXZ = 1.0 / Math.sqrt(Math.max(0.78, stretchY));
+  const hop = Math.max(0, Math.sin(beatPhase)) * (0.065 + 0.055 * caneBeatPulse) * localH * b * groove;
 
   pivot.position.set(0, baseY + hop, 0);
   pivot.rotation.set(nodX, twistY, rockZ);
