@@ -1774,7 +1774,19 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       root.position.sub(center);
 
       const wrapper = new THREE.Group();
-      wrapper.add(root);
+      let dancePivot = null;
+      const localBox = new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center));
+      if (assetDef.id === "cane_ceramica") {
+        dancePivot = new THREE.Group();
+        dancePivot.position.set(0, localBox.min.y, 0);
+        dancePivot.userData.baseY = localBox.min.y;
+        dancePivot.userData.localHeight = Math.max(size.y, 0.001);
+        root.position.y -= localBox.min.y;
+        dancePivot.add(root);
+        wrapper.add(dancePivot);
+      } else {
+        wrapper.add(root);
+      }
       const scaleFactor = savedPose && savedPose.scale ? savedPose.scale : 1.0;
       wrapper.scale.setScalar(baseScale * scaleFactor);
 
@@ -1832,11 +1844,12 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
         gaze,
         lenticular: lenticularObj,
         wristOccluder,
+        dancePivot,
         def: assetDef,
         group: wrapper,
         baseScale,
         scaleFactor,
-        localBox: new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center)),
+        localBox,
         variantRoots: [root],
         variantLoading: [false],
         variantPromises: [null],
@@ -1948,7 +1961,12 @@ function preloadAssetVariant(entry, which = 1) {
           altRoot.position.set(-altCenter.x, -altCenter.y, 0);
         }
         altRoot.visible = false;
-        entry.group.add(altRoot);
+        if (entry.dancePivot) {
+          altRoot.position.y -= entry.dancePivot.userData.baseY;
+          entry.dancePivot.add(altRoot);
+        } else {
+          entry.group.add(altRoot);
+        }
         entry.variantRoots[which] = altRoot;
         entry.variantLoading[which] = false;
         entry.variantPromises[which] = null;
@@ -2662,6 +2680,9 @@ let jingleBuffer = null;
 let jingleLoadPromise = null;
 let jingleSource = null;
 let jingleGain = null;
+let jingleAnalyser = null;
+let jingleFreqData = null;
+let jingleStartAudioTime = 0;
 let jinglePlayToken = 0;
 let jingleSnowTimer = null;
 
@@ -2739,18 +2760,90 @@ function scheduleJingleStart(delaySec = 1.0) {
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, startAt);
     gain.gain.linearRampToValueAtTime(0.85, startAt + 0.25);
+    if (!jingleAnalyser) {
+      jingleAnalyser = ctx.createAnalyser();
+      jingleAnalyser.fftSize = 256;
+      jingleAnalyser.smoothingTimeConstant = 0.68;
+      jingleAnalyser.connect(ctx.destination);
+      jingleFreqData = new Uint8Array(jingleAnalyser.frequencyBinCount);
+    }
     src.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(jingleAnalyser);
     src.onended = () => {
       if (jingleSource === src) {
         jingleSource = null;
         jingleGain = null;
       }
     };
+    jingleStartAudioTime = startAt;
     src.start(startAt);
     jingleSource = src;
     jingleGain = gain;
   });
+}
+
+let caneDanceBlend = 0;
+let caneBeatAvg = 0.25;
+let caneBeatPulse = 0;
+
+function updateCaneMusicDance(dt) {
+  const entry = placedAssets.get("cane_ceramica");
+  const pivot = entry?.dancePivot;
+  if (!pivot) return;
+
+  const safeDt = Math.min(dt, 0.05);
+  const songElapsed = (jingleSource && jingleAudioCtx)
+    ? (jingleAudioCtx.currentTime - jingleStartAudioTime)
+    : -1;
+  const shouldDance = Boolean(jingleSource && songElapsed >= 2.0);
+
+  const targetBlend = shouldDance ? 1.0 : 0.0;
+  caneDanceBlend = shouldDance
+    ? Math.min(1.0, caneDanceBlend + safeDt * 1.0)
+    : Math.max(0.0, caneDanceBlend - safeDt * 1.6);
+
+  const baseY = pivot.userData.baseY || 0;
+  const localH = pivot.userData.localHeight || 1.0;
+
+  if (caneDanceBlend <= 0.001) {
+    pivot.position.set(0, baseY, 0);
+    pivot.rotation.set(0, 0, 0);
+    pivot.scale.set(1, 1, 1);
+    caneBeatPulse = 0;
+    return;
+  }
+
+  let bassEnergy = 0.35;
+  if (shouldDance && jingleAnalyser && jingleFreqData) {
+    jingleAnalyser.getByteFrequencyData(jingleFreqData);
+    let sum = 0;
+    for (let i = 0; i < 6; i++) sum += jingleFreqData[i];
+    bassEnergy = (sum / (6 * 255));
+    caneBeatAvg = THREE.MathUtils.lerp(caneBeatAvg, bassEnergy, 1.0 - Math.exp(-safeDt * 2.8));
+    const transient = THREE.MathUtils.clamp((bassEnergy - caneBeatAvg * 0.90) * 4.2, 0, 1);
+    caneBeatPulse = Math.max(transient, caneBeatPulse * Math.exp(-safeDt * 8.0));
+  } else {
+    caneBeatPulse *= Math.exp(-safeDt * 6.0);
+  }
+
+  const groove = THREE.MathUtils.clamp(0.35 + bassEnergy * 1.35, 0.25, 1.0);
+  const musicTime = Math.max(0, songElapsed);
+  const beatPhase = musicTime * Math.PI * 2.0 * 2.0; // ~120 BPM (2 battiti al secondo)
+  const swayPhase = beatPhase * 0.5;                 // Dondolio destra-sinistra alternato sul beat
+
+  const b = caneDanceBlend * caneDanceBlend * (3 - 2 * caneDanceBlend);
+  const rockZ = Math.sin(swayPhase) * (0.068 + 0.048 * caneBeatPulse) * b * groove;
+  const twistY = Math.sin(swayPhase + 0.35) * (0.11 + 0.07 * caneBeatPulse) * b * groove;
+  const nodX = Math.abs(Math.sin(beatPhase)) * 0.055 * (0.45 + 0.55 * caneBeatPulse) * b * groove;
+
+  const bounce = Math.abs(Math.sin(beatPhase)) * 0.52 + caneBeatPulse * 0.48;
+  const stretchY = 1.0 + (bounce - 0.32) * 0.075 * b * groove;
+  const squashXZ = 1.0 / Math.sqrt(Math.max(0.85, stretchY));
+  const hop = Math.max(0, Math.sin(beatPhase)) * (0.015 + 0.022 * caneBeatPulse) * localH * b * groove;
+
+  pivot.position.set(0, baseY + hop, 0);
+  pivot.rotation.set(nodX, twistY, rockZ);
+  pivot.scale.set(squashXZ, stretchY, squashXZ);
 }
 
 function getLeftGrip() {
@@ -4257,6 +4350,7 @@ renderer.setAnimationLoop((time, frame) => {
   updateControllerVisibility();
   updateAssetSwaps(dt);
   updateChristmasPaintingFade(dt);
+  updateCaneMusicDance(dt);
   updateShuffleAnims(dt);
   _snowZones.length = 0;
   _snowEmitters.length = 0;
