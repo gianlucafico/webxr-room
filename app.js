@@ -1979,7 +1979,6 @@ function preloadChristmasPainting(entry) {
         const cRoot = gltf.scene;
         const cBox = new THREE.Box3().setFromObject(cRoot);
         const cCenter = cBox.getCenter(new THREE.Vector3());
-        // Leggermente davanti (+2mm) rispetto al muro per evitare sovrapposizioni durante il crossfade
         cRoot.position.set(-cCenter.x, -cCenter.y, 0.002);
         cRoot.traverse((o) => {
           if (!o.isMesh) return;
@@ -2012,34 +2011,152 @@ function preloadChristmasPainting(entry) {
   });
 }
 
-function setRootCrossfadeOpacity(root, alpha, keepOpaqueAtOne = true) {
-  if (!root) return;
-  const visible = alpha > 0.004;
-  root.visible = visible;
-  if (!visible && keepOpaqueAtOne) return;
-  root.traverse((o) => {
-    if (!o.isMesh || !o.material) return;
-    const mats = Array.isArray(o.material) ? o.material : [o.material];
-    for (const m of mats) {
-      if (!m.userData._origMatState) {
-        m.userData._origMatState = {
-          transparent: Boolean(m.transparent),
-          opacity: m.opacity !== undefined ? m.opacity : 1.0,
-          depthWrite: m.depthWrite !== undefined ? m.depthWrite : true,
-        };
-      }
-      const orig = m.userData._origMatState;
-      if (alpha >= 0.996 && keepOpaqueAtOne) {
-        m.transparent = orig.transparent;
-        m.opacity = orig.opacity;
-        m.depthWrite = orig.depthWrite;
-      } else {
-        m.transparent = true;
-        m.opacity = orig.opacity * alpha;
-        m.depthWrite = alpha > 0.45 ? orig.depthWrite : false;
-      }
-    }
+function captureRootFrontRT(rootObj, entry, existingRT = null) {
+  const clone = rootObj.clone(true);
+  clone.visible = true;
+  clone.traverse((o) => { if (o.isMesh) o.renderOrder = 0; });
+
+  const snapScene = new THREE.Scene();
+  snapScene.add(clone);
+  clone.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(clone);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const w = Math.max(size.x, 0.05);
+  const h = Math.max(size.y, 0.05);
+
+  const invQ = entry.group.quaternion.clone().invert();
+  const sHemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.08);
+  snapScene.add(sHemi);
+  const sDir = new THREE.DirectionalLight(0xfffbeb, 0.82);
+  sDir.position.set(0.8, 2.4, 1.2).applyQuaternion(invQ);
+  snapScene.add(sDir);
+  const sFill = new THREE.DirectionalLight(0xf8fafc, 0.52);
+  sFill.position.set(-1.2, 1.8, -1.0).applyQuaternion(invQ);
+  snapScene.add(sFill);
+  const sRim = new THREE.DirectionalLight(0xdbeafe, 0.65);
+  sRim.position.set(-1.2, 1.8, -1.4).applyQuaternion(invQ);
+  snapScene.add(sRim);
+
+  const orthoCam = new THREE.OrthographicCamera(-w / 2, w / 2, h / 2, -h / 2, 0.05, 5.0);
+  orthoCam.position.set(center.x, center.y, box.max.z + 1.0);
+  orthoCam.lookAt(center.x, center.y, center.z);
+  orthoCam.updateProjectionMatrix();
+
+  const rt = existingRT || new THREE.WebGLRenderTarget(1024, 768, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: true,
   });
+
+  const prevRT = renderer.getRenderTarget();
+  const prevXrEnabled = renderer.xr.enabled;
+  const prevAutoClear = renderer.autoClear;
+  const prevClearColor = new THREE.Color();
+  renderer.getClearColor(prevClearColor);
+  const prevClearAlpha = renderer.getClearAlpha();
+
+  renderer.xr.enabled = false;
+  renderer.autoClear = true;
+  renderer.setRenderTarget(rt);
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear(true, true, true);
+  renderer.render(snapScene, orthoCam);
+
+  renderer.setRenderTarget(prevRT);
+  renderer.setClearColor(prevClearColor, prevClearAlpha);
+  renderer.autoClear = prevAutoClear;
+  renderer.xr.enabled = prevXrEnabled;
+
+  return { rt, size: new THREE.Vector2(w, h) };
+}
+
+function ensureChristmasMorphMesh(entry) {
+  if (entry.morphMesh) return entry.morphMesh;
+  const geo = new THREE.PlaneGeometry(1, 1, 56, 40);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTexA: { value: null },
+      uTexB: { value: null },
+      uProgress: { value: 0 },
+      uSizeA: { value: new THREE.Vector2(1.4, 0.88) },
+      uSizeB: { value: new THREE.Vector2(0.7, 0.90) },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uProgress;
+      varying vec2 vUv;
+      varying float vWave;
+      void main() {
+        vUv = uv;
+        vec3 pos = position;
+        float mid = sin(uProgress * 3.14159265);
+        float dome = cos((uv.x - 0.5) * 3.14159265) * cos((uv.y - 0.5) * 3.14159265);
+        float ripple = sin(uv.x * 9.42477 - uProgress * 6.28318) * cos(uv.y * 6.28318 + uProgress * 4.71238);
+        float zOff = mid * (0.028 * dome + 0.012 * ripple);
+        pos.z += zOff;
+        vWave = zOff;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uTexA;
+      uniform sampler2D uTexB;
+      uniform float uProgress;
+      varying vec2 vUv;
+      varying float vWave;
+
+      void main() {
+        float s = clamp(uProgress, 0.0, 1.0);
+        vec2 c = vUv - 0.5;
+        float r = length(c);
+
+        // Campo fluido di morphing (zero distorsione agli estremi s=0 e s=1!)
+        vec2 swirl = vec2(-c.y, c.x) * (0.38 * smoothstep(0.72, 0.0, r));
+        vec2 waveFlow = 0.055 * vec2(
+          sin(vUv.y * 10.0 + s * 6.28318),
+          cos(vUv.x * 10.0 - s * 6.28318)
+        );
+        vec2 flow = swirl + waveFlow;
+
+        vec2 uvA = clamp(vUv + flow * (s * s * 0.48), 0.002, 0.998);
+        vec2 uvB = clamp(vUv - flow * ((1.0 - s) * (1.0 - s) * 0.48), 0.002, 0.998);
+
+        vec4 colA = texture2D(uTexA, uvA);
+        vec4 colB = texture2D(uTexB, uvB);
+
+        // Onda di trasformazione dal centro verso l'esterno (0 ovunque a s=0, 1 ovunque a s=1)
+        float m = smoothstep(0.0, 1.0, clamp(s * 1.32 - 0.32 * (r / 0.71), 0.0, 1.0));
+
+        // Evita bordi scuri nei vuoti trasparenti tra i pannelli di partenza
+        vec3 safeRgbA = colA.a > 0.04 ? colA.rgb : colB.rgb;
+        vec3 safeRgbB = colB.a > 0.04 ? colB.rgb : colA.rgb;
+        vec3 rgb = mix(safeRgbA, safeRgbB, m);
+
+        float alpha = mix(colA.a, colB.a, smoothstep(0.0, 0.85, m));
+        if (alpha < 0.02) discard;
+
+        // Leggero riflesso dorato lungo il fronte del morph
+        float shimmer = 4.0 * m * (1.0 - m);
+        rgb += vec3(0.32, 0.21, 0.06) * shimmer * alpha;
+
+        gl_FragColor = vec4(rgb, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: true,
+    depthTest: true,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0, 0, 0.018);
+  mesh.renderOrder = 3;
+  mesh.visible = false;
+  entry.group.add(mesh);
+  entry.morphMesh = mesh;
+  return mesh;
 }
 
 function updateChristmasPaintingFade(dt) {
@@ -2051,29 +2168,58 @@ function updateChristmasPaintingFade(dt) {
   }
   const cur = entry.christmasFade || 0;
   if (target > cur && !entry.christmasRoot) return;
-  if (Math.abs(target - cur) < 1e-4 && cur === 0) return;
+  if (Math.abs(target - cur) < 1e-4 && cur === target) return;
+
+  const underRoot = entry.variantRoots?.[entry.variantIndex] || entry.variantRoots?.[0];
+  if (!underRoot || !entry.christmasRoot) return;
+
+  // Cattura le viste frontali una sola volta all'inizio del morph (o se è cambiata variante)
+  const capKey = `${entry.variantIndex}:${entry.group.rotation.y.toFixed(2)}`;
+  if (!entry.morphSizeA || entry.morphCapKey !== capKey) {
+    const resA = captureRootFrontRT(underRoot, entry, entry.morphRtA);
+    entry.morphRtA = resA.rt;
+    entry.morphSizeA = resA.size;
+    entry.morphCapKey = capKey;
+  }
+  if (!entry.morphSizeB) {
+    const resB = captureRootFrontRT(entry.christmasRoot, entry, entry.morphRtB);
+    entry.morphRtB = resB.rt;
+    entry.morphSizeB = resB.size;
+  }
 
   const safeDt = Math.min(dt, 0.05);
-  const speed = target > cur ? 0.25 : 0.35; // ~4.0s dissolvenza lenta all'arrivo di Jingle Bell Rock!
+  const speed = target > cur ? 1 / 3.8 : 1 / 3.6; // ~3.8s morph fluido andata, ~3.6s ritorno
   const next = target > cur
     ? Math.min(target, cur + safeDt * speed)
     : Math.max(target, cur - safeDt * speed);
   entry.christmasFade = next;
 
   const s = next * next * (3 - 2 * next);
-  const underRoot = entry.variantRoots?.[entry.variantIndex] || entry.variantRoots?.[0];
+  const mesh = ensureChristmasMorphMesh(entry);
 
   if (next <= 0.0001) {
-    if (entry.christmasRoot) entry.christmasRoot.visible = false;
-    setRootCrossfadeOpacity(underRoot, 1.0, true);
+    mesh.visible = false;
+    entry.christmasRoot.visible = false;
+    underRoot.visible = true;
+    return;
+  }
+  if (next >= 0.9999) {
+    mesh.visible = false;
+    underRoot.visible = false;
+    entry.christmasRoot.visible = true;
     return;
   }
 
-  // Dissolvenza incrociata morbida: il quadro precedente sfuma via e quello natalizio appare piano piano
-  setRootCrossfadeOpacity(underRoot, 1.0 - s, true);
-  if (entry.christmasRoot) {
-    setRootCrossfadeOpacity(entry.christmasRoot, s, true);
-  }
+  // Durante il morph: visibile SOLO la mesh 3D morphata (zero doppi quadri o scatti!)
+  underRoot.visible = false;
+  entry.christmasRoot.visible = false;
+  mesh.visible = true;
+  mesh.material.uniforms.uTexA.value = entry.morphRtA.texture;
+  mesh.material.uniforms.uTexB.value = entry.morphRtB.texture;
+  mesh.material.uniforms.uProgress.value = s;
+  const w = THREE.MathUtils.lerp(entry.morphSizeA.x, entry.morphSizeB.x, s);
+  const h = THREE.MathUtils.lerp(entry.morphSizeA.y, entry.morphSizeB.y, s);
+  mesh.scale.set(w, h, 1);
 }
 
 async function toggleAssetVariant(assetId) {
