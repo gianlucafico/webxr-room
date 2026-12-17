@@ -1850,6 +1850,9 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       for (let v = 1; v <= variantUrls.length; v++) {
         preloadAssetVariant(entryObj, v);
       }
+      if (assetDef.id === "quadro_albero") {
+        preloadChristmasPainting(entryObj);
+      }
       if (assetDef.wearableWrist) preloadJingleAudio();
 
       selectedAssetId = assetDef.id;
@@ -1964,8 +1967,118 @@ function preloadAssetVariant(entry, which = 1) {
   return promise;
 }
 
+let christmasPaintingActive = false;
+
+function preloadChristmasPainting(entry) {
+  if (!entry || entry.christmasRoot || entry.christmasLoading) return Promise.resolve(entry?.christmasRoot || null);
+  entry.christmasLoading = true;
+  return new Promise((resolve) => {
+    gltfLoader.load(
+      "./assets/quadro_albero_natale.glb?v=1",
+      (gltf) => {
+        const cRoot = gltf.scene;
+        const cBox = new THREE.Box3().setFromObject(cRoot);
+        const cCenter = cBox.getCenter(new THREE.Vector3());
+        // Leggermente davanti (+2mm) rispetto al muro per evitare sovrapposizioni durante il crossfade
+        cRoot.position.set(-cCenter.x, -cCenter.y, 0.002);
+        cRoot.traverse((o) => {
+          if (!o.isMesh) return;
+          o.renderOrder = 3; // Sopra nightDome (2) così resta luminoso di notte, sotto neve (4)
+          if (o.material) {
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) {
+              if (m.name === "Photo" && m.map) {
+                m.emissiveMap = m.map;
+                m.emissive = new THREE.Color(0x282018);
+                m.emissiveIntensity = 0.55;
+              }
+            }
+          }
+        });
+        cRoot.visible = false;
+        entry.group.add(cRoot);
+        entry.christmasRoot = cRoot;
+        entry.christmasFade = entry.christmasFade || 0;
+        entry.christmasLoading = false;
+        resolve(cRoot);
+      },
+      undefined,
+      (err) => {
+        console.error("Christmas painting GLB error:", err);
+        entry.christmasLoading = false;
+        resolve(null);
+      }
+    );
+  });
+}
+
+function setRootCrossfadeOpacity(root, alpha, keepOpaqueAtOne = true) {
+  if (!root) return;
+  const visible = alpha > 0.004;
+  root.visible = visible;
+  if (!visible && keepOpaqueAtOne) return;
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m.userData._origMatState) {
+        m.userData._origMatState = {
+          transparent: Boolean(m.transparent),
+          opacity: m.opacity !== undefined ? m.opacity : 1.0,
+          depthWrite: m.depthWrite !== undefined ? m.depthWrite : true,
+        };
+      }
+      const orig = m.userData._origMatState;
+      if (alpha >= 0.996 && keepOpaqueAtOne) {
+        m.transparent = orig.transparent;
+        m.opacity = orig.opacity;
+        m.depthWrite = orig.depthWrite;
+      } else {
+        m.transparent = true;
+        m.opacity = orig.opacity * alpha;
+        m.depthWrite = alpha > 0.45 ? orig.depthWrite : false;
+      }
+    }
+  });
+}
+
+function updateChristmasPaintingFade(dt) {
+  const entry = placedAssets.get("quadro_albero");
+  if (!entry) return;
+  const target = christmasPaintingActive ? 1.0 : 0.0;
+  if (target > 0 && !entry.christmasRoot && !entry.christmasLoading) {
+    preloadChristmasPainting(entry);
+  }
+  const cur = entry.christmasFade || 0;
+  if (target > cur && !entry.christmasRoot) return;
+  if (Math.abs(target - cur) < 1e-4 && cur === 0) return;
+
+  const safeDt = Math.min(dt, 0.05);
+  const speed = target > cur ? 0.25 : 0.35; // ~4.0s dissolvenza lenta all'arrivo di Jingle Bell Rock!
+  const next = target > cur
+    ? Math.min(target, cur + safeDt * speed)
+    : Math.max(target, cur - safeDt * speed);
+  entry.christmasFade = next;
+
+  const s = next * next * (3 - 2 * next);
+  const underRoot = entry.variantRoots?.[entry.variantIndex] || entry.variantRoots?.[0];
+
+  if (next <= 0.0001) {
+    if (entry.christmasRoot) entry.christmasRoot.visible = false;
+    setRootCrossfadeOpacity(underRoot, 1.0, true);
+    return;
+  }
+
+  // Dissolvenza incrociata morbida: il quadro precedente sfuma via e quello natalizio appare piano piano
+  setRootCrossfadeOpacity(underRoot, 1.0 - s, true);
+  if (entry.christmasRoot) {
+    setRootCrossfadeOpacity(entry.christmasRoot, s, true);
+  }
+}
+
 async function toggleAssetVariant(assetId) {
   const entry = placedAssets.get(assetId);
+  if (assetId === "quadro_albero" && christmasPaintingActive) return false;
   const urls = getAssetVariantUrls(entry?.def);
   if (!entry || urls.length === 0) return false;
   if (entry.swapAnim) return true;
@@ -2503,6 +2616,7 @@ function startWristSurpriseSequence(entry) {
   jingleSnowTimer = setTimeout(() => {
     jingleSnowTimer = null;
     if (!entry.wornOnWrist) return;
+    christmasPaintingActive = true;
     skylight.setEnabled(true, roomPlanes, getCurrentSnowEmitters());
     refreshSkylightButtonVisual();
   }, 10000);
@@ -2546,6 +2660,7 @@ function toggleWearWristWatch(assetId, flyDuration = 1.05) {
   } else {
     if (entry.wristOccluder) entry.wristOccluder.visible = false;
     watchDetachCooldown = 3.2; // 3.2s per allontanare la mano senza che si riattacchi subito!
+    christmasPaintingActive = false;
     stopJingle(0.6);
     skylight.setEnabled(false, roomPlanes, getCurrentSnowEmitters());
     refreshSkylightButtonVisual();
@@ -3995,6 +4110,7 @@ renderer.setAnimationLoop((time, frame) => {
   updateHandAttachedWatch(dt);
   updateControllerVisibility();
   updateAssetSwaps(dt);
+  updateChristmasPaintingFade(dt);
   updateShuffleAnims(dt);
   _snowZones.length = 0;
   _snowEmitters.length = 0;
