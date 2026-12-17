@@ -3879,13 +3879,16 @@ const SHUFFLE_FIXED_IDS = new Set([
   "quadro_rosso",
   "quadro_albero",
   "quadro_marilyn",
-  "cornice_oro",
   "quadro_lenticolare",
   "orologio",
   "orologio_polso",
-  "ventaglio",
   "albero_koala",
 ]);
+
+// Cornice Oro e Ventaglio Sevilla girano ma possono finire SOLO sui posti fisici di:
+// Cornice Oro, Ventaglio Sevilla, Cane Uncinetto (peluche) e Diorama NY!
+const SHUFFLE_RESTRICTED_IDS = new Set(["cornice_oro", "ventaglio"]);
+const SHUFFLE_ALLOWED_FOR_RESTRICTED = new Set(["cornice_oro", "ventaglio", "cane_peluche", "diorama_ny"]);
 
 let shuffleAnims = [];
 const _shufPos = new THREE.Vector3();
@@ -3917,18 +3920,56 @@ function getEntryLocalMetrics(entry) {
   return { height: 1.0, minY: -0.5 };
 }
 
-function makeDerangement(n) {
-  const idx = Array.from({ length: n }, (_, i) => i);
-  if (n < 2) return idx;
-  for (let attempt = 0; attempt < 40; attempt++) {
-    for (let i = n - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [idx[i], idx[j]] = [idx[j], idx[i]];
+function makeConstrainedDerangement(items) {
+  const n = items.length;
+  const result = new Array(n).fill(-1);
+  if (n < 2) return [0];
+
+  const allowed = items.map((src, i) => {
+    const restricted = SHUFFLE_RESTRICTED_IDS.has(src.id);
+    const list = [];
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      if (restricted && !SHUFFLE_ALLOWED_FOR_RESTRICTED.has(items[j].slotOwnerId)) continue;
+      list.push(j);
     }
-    if (idx.every((v, i) => v !== i)) return idx;
+    return list;
+  });
+
+  // Se un oggetto vincolato non ha altri slot consentiti disponibili nella stanza, resta al suo posto
+  const activeIndices = [];
+  const usedSlots = new Set();
+  for (let i = 0; i < n; i++) {
+    if (allowed[i].length === 0) {
+      result[i] = i;
+      usedSlots.add(i);
+    } else {
+      activeIndices.push(i);
+    }
   }
-  // Fallback garantito: shift ciclico di 1
-  return Array.from({ length: n }, (_, i) => (i + 1) % n);
+  activeIndices.sort((a, b) => allowed[a].length - allowed[b].length);
+
+  function solve(step) {
+    if (step >= activeIndices.length) return true;
+    const i = activeIndices[step];
+    const cands = allowed[i].slice();
+    for (let k = cands.length - 1; k > 0; k--) {
+      const r = Math.floor(Math.random() * (k + 1));
+      [cands[k], cands[r]] = [cands[r], cands[k]];
+    }
+    for (const j of cands) {
+      if (usedSlots.has(j)) continue;
+      result[i] = j;
+      usedSlots.add(j);
+      if (solve(step + 1)) return true;
+      usedSlots.delete(j);
+      result[i] = -1;
+    }
+    return false;
+  }
+
+  if (solve(0)) return result;
+  return Array.from({ length: n }, (_, i) => i);
 }
 
 function triggerMagicObjectShuffle() {
@@ -3939,6 +3980,7 @@ function triggerMagicObjectShuffle() {
     if (!d || SHUFFLE_FIXED_IDS.has(id)) continue;
     if (d.isOccluder || d.isSnowZone || d.isSnowEmitter || d.isGiftTarget || d.wearableWrist || d.lenticular) continue;
     if (entry.wornOnWrist || !entry.group.visible) continue;
+    if (!entry._shuffleSlotOwnerId) entry._shuffleSlotOwnerId = id;
     const metrics = getEntryLocalMetrics(entry);
     const curTotalScale = entry.baseScale * entry.scaleFactor;
     const worldHeight = metrics.height * curTotalScale;
@@ -3946,6 +3988,7 @@ function triggerMagicObjectShuffle() {
     items.push({
       id,
       entry,
+      slotOwnerId: entry._shuffleSlotOwnerId,
       metrics,
       slotX: entry.group.position.x,
       slotZ: entry.group.position.z,
@@ -3955,15 +3998,17 @@ function triggerMagicObjectShuffle() {
     });
   }
   if (items.length < 2) {
-    setStatus("Servono almeno 2 statuette nella stanza per scambiarle!", "#fde047");
+    setStatus("Servono almeno 2 oggetti nella stanza per scambiarli!", "#fde047");
     return;
   }
 
-  const perm = makeDerangement(items.length);
+  const perm = makeConstrainedDerangement(items);
   shuffleAnims = [];
   for (let i = 0; i < items.length; i++) {
     const src = items[i];
     const dst = items[perm[i]];
+    src.entry._shuffleSlotOwnerId = dst.slotOwnerId;
+    if (perm[i] === i) continue;
     const targetTotalScale = dst.slotHeight / src.metrics.height;
     const targetScaleFactor = THREE.MathUtils.clamp(targetTotalScale / src.entry.baseScale, 0.15, 5.0);
     const clampedTotalScale = src.entry.baseScale * targetScaleFactor;
