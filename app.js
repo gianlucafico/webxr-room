@@ -992,20 +992,26 @@ function writeAllObjectsToLayout(aFrame = lastAnchorFrame) {
   }
   const oldAssets = readSavedLayout().assets || {};
   for (const [id, entry] of placedAssets.entries()) {
-    const posArr = (entry.wornOnWrist && entry.homePos) ? entry.homePos.toArray() : entry.group.position.toArray();
-    const rotY = (entry.wornOnWrist && entry.homePos) ? entry.homeRotY : entry.group.rotation.y;
+    const mOrig = entry._musicSwapOrigin;
+    const posArr = (entry.wornOnWrist && entry.homePos) ? entry.homePos.toArray() : (mOrig ? mOrig.pos.toArray() : entry.group.position.toArray());
+    const rotY = (entry.wornOnWrist && entry.homePos) ? entry.homeRotY : (mOrig ? mOrig.rotY : entry.group.rotation.y);
+    const scaleVal = mOrig ? mOrig.scaleFactor : entry.scaleFactor;
     const anchorRel = toAnchorRel(posArr, rotY, aFrame);
     const calibRel = activeCalibFrame ? toAnchorRel(posArr, rotY, activeCalibFrame) : (oldAssets[id]?.calibRel || null);
     const roomRel = toRoomRel(posArr, rotY);
     data.assets[id] = {
       pos: posArr,
       rotY,
-      scale: entry.scaleFactor,
+      scale: scaleVal,
       ...(entry.dims ? { dims: [...entry.dims], isOccluder: !!entry.def.isOccluder, isSnowZone: !!entry.def.isSnowZone, isSnowEmitter: !!entry.def.isSnowEmitter, isGiftTarget: !!entry.def.isGiftTarget } : {}),
       ...(anchorRel ? { anchorRel } : {}),
       ...(calibRel ? { calibRel } : {}),
       ...(roomRel ? { roomRel } : {}),
     };
+    if (!mOrig) {
+      delete entry._shuffleHome;
+      delete entry._shuffleSlotOwnerId;
+    }
     count++;
   }
   persistLayoutData(data);
@@ -1776,7 +1782,7 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
       const wrapper = new THREE.Group();
       let dancePivot = null;
       const localBox = new THREE.Box3(box.min.clone().sub(center), box.max.clone().sub(center));
-      if (assetDef.id === "cane_ceramica") {
+      if (assetDef.id === "cane_ceramica" || assetDef.id === "cane_peluche") {
         dancePivot = new THREE.Group();
         dancePivot.position.set(0, localBox.min.y, 0);
         dancePivot.userData.baseY = localBox.min.y;
@@ -2784,16 +2790,158 @@ function scheduleJingleStart(delaySec = 1.0) {
   });
 }
 
-let caneDanceBlend = 0;
-let caneBeatAvg = 0.25;
-let caneBeatPulse = 0;
-let caneDanceNotified = false;
+let musicSwapActive = false;
+const dogDanceStates = {
+  cane_ceramica: { blend: 0, beatAvg: 0.25, beatPulse: 0, notified: false, phaseOffset: 0.0 },
+  cane_peluche:  { blend: 0, beatAvg: 0.25, beatPulse: 0, notified: false, phaseOffset: 0.85 },
+};
 
-function updateCaneMusicDance(dt) {
-  const entry = placedAssets.get("cane_ceramica");
+function pushArcMoveAnim(entry, targetPos, targetRotY, targetScaleFactor, delay = 0, duration = 1.75, sideSign = 1) {
+  const startPos = entry.group.position.clone();
+  const dist = startPos.distanceTo(targetPos);
+  const dirXZ = new THREE.Vector3(targetPos.x - startPos.x, 0, targetPos.z - startPos.z);
+  const sideVec = dirXZ.lengthSq() > 1e-4
+    ? new THREE.Vector3(-dirXZ.z, 0, dirXZ.x).normalize()
+    : new THREE.Vector3(1, 0, 0);
+  const sideAmp = sideSign * Math.min(0.24, 0.08 + dist * 0.10);
+
+  let dRotY = targetRotY - entry.group.rotation.y;
+  while (dRotY > Math.PI) dRotY -= Math.PI * 2;
+  while (dRotY < -Math.PI) dRotY += Math.PI * 2;
+
+  shuffleAnims.push({
+    entry,
+    startPos,
+    targetPos: targetPos.clone(),
+    startRotY: entry.group.rotation.y,
+    dRotY,
+    startScaleFactor: entry.scaleFactor,
+    targetScaleFactor,
+    elapsed: 0,
+    delay,
+    duration: duration + Math.min(0.55, dist * 0.20),
+    arcHeight: Math.min(0.55, 0.18 + dist * 0.16),
+    sideVec,
+    sideAmp,
+    done: false,
+  });
+}
+
+function triggerMusicPelucheSwap() {
+  const peluche = placedAssets.get("cane_peluche");
+  const ballo = placedAssets.get("dance_3d");
+  if (!peluche || !ballo || peluche._musicSwapOrigin || ballo._musicSwapOrigin) return;
+  if (!peluche.group.visible || !ballo.group.visible) return;
+
+  const mP = getEntryLocalMetrics(peluche);
+  const mB = getEntryLocalMetrics(ballo);
+  const scP = peluche.baseScale * peluche.scaleFactor;
+  const scB = ballo.baseScale * ballo.scaleFactor;
+
+  peluche._musicSwapOrigin = {
+    pos: peluche.group.position.clone(),
+    rotY: peluche.group.rotation.y,
+    scaleFactor: peluche.scaleFactor,
+  };
+  ballo._musicSwapOrigin = {
+    pos: ballo.group.position.clone(),
+    rotY: ballo.group.rotation.y,
+    scaleFactor: ballo.scaleFactor,
+  };
+
+  const slotB_baseY = ballo.group.position.y + mB.minY * scB;
+  const slotB_h = mB.height * scB;
+  const slotP_baseY = peluche.group.position.y + mP.minY * scP;
+  const slotP_h = mP.height * scP;
+
+  const pScale = THREE.MathUtils.clamp((slotB_h / mP.height) / peluche.baseScale, 0.15, 5.0);
+  const pTargetY = slotB_baseY - mP.minY * (peluche.baseScale * pScale);
+  const pTargetPos = new THREE.Vector3(ballo.group.position.x, pTargetY, ballo.group.position.z);
+
+  const bScale = THREE.MathUtils.clamp((slotP_h / mB.height) / ballo.baseScale, 0.15, 5.0);
+  const bTargetY = slotP_baseY - mB.minY * (ballo.baseScale * bScale);
+  const bTargetPos = new THREE.Vector3(peluche.group.position.x, bTargetY, peluche.group.position.z);
+
+  pushArcMoveAnim(peluche, pTargetPos, ballo.group.rotation.y, pScale, 0.0, 1.55, 1);
+  pushArcMoveAnim(ballo, bTargetPos, peluche.group.rotation.y, bScale, 0.05, 1.55, -1);
+}
+
+function restoreMusicPelucheSwap() {
+  const peluche = placedAssets.get("cane_peluche");
+  const ballo = placedAssets.get("dance_3d");
+  if (peluche?._musicSwapOrigin) {
+    const o = peluche._musicSwapOrigin;
+    pushArcMoveAnim(peluche, o.pos, o.rotY, o.scaleFactor, 0.0, 1.55, -1);
+    delete peluche._musicSwapOrigin;
+  }
+  if (ballo?._musicSwapOrigin) {
+    const o = ballo._musicSwapOrigin;
+    pushArcMoveAnim(ballo, o.pos, o.rotY, o.scaleFactor, 0.05, 1.55, 1);
+    delete ballo._musicSwapOrigin;
+  }
+}
+
+function updateSingleDogDance(assetId, st, shouldDance, songElapsed, bassEnergy, safeDt) {
+  const entry = placedAssets.get(assetId);
   const pivot = entry?.dancePivot;
   if (!pivot) return;
 
+  st.blend = shouldDance
+    ? Math.min(1.0, st.blend + safeDt * 1.15)
+    : Math.max(0.0, st.blend - safeDt * 1.5);
+
+  const baseY = pivot.userData.baseY || 0;
+  const localH = pivot.userData.localHeight || 1.0;
+
+  if (st.blend <= 0.001) {
+    pivot.position.set(0, baseY, 0);
+    pivot.rotation.set(0, 0, 0);
+    pivot.scale.set(1, 1, 1);
+    st.beatPulse = 0;
+    if (st.notified) {
+      st.notified = false;
+      pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 0; });
+    }
+    return;
+  }
+
+  if (!st.notified) {
+    st.notified = true;
+    pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 3; });
+    if (assetId === "cane_ceramica") {
+      setStatus("🐶🎶 I cagnolini ballano a ritmo di Jingle Bell Rock!", "#fde047");
+    }
+  }
+
+  if (shouldDance && jingleAnalyser && jingleFreqData) {
+    st.beatAvg = THREE.MathUtils.lerp(st.beatAvg, bassEnergy, 1.0 - Math.exp(-safeDt * 2.8));
+    const transient = THREE.MathUtils.clamp((bassEnergy - st.beatAvg * 0.88) * 4.8, 0, 1);
+    st.beatPulse = Math.max(transient, st.beatPulse * Math.exp(-safeDt * 7.2));
+  } else {
+    st.beatPulse *= Math.exp(-safeDt * 6.0);
+  }
+
+  const groove = THREE.MathUtils.clamp(0.72 + bassEnergy * 0.65, 0.72, 1.28);
+  const musicTime = Math.max(0, songElapsed);
+  const beatPhase = musicTime * Math.PI * 2.0 * 2.0 + st.phaseOffset;
+  const swayPhase = beatPhase * 0.5;
+
+  const b = st.blend * st.blend * (3 - 2 * st.blend);
+  const rockZ = Math.sin(swayPhase) * (0.24 + 0.11 * st.beatPulse) * b * groove;
+  const twistY = Math.sin(swayPhase + 0.35) * (0.38 + 0.16 * st.beatPulse) * b * groove;
+  const nodX = Math.abs(Math.sin(beatPhase)) * 0.15 * (0.55 + 0.45 * st.beatPulse) * b * groove;
+
+  const bounce = Math.abs(Math.sin(beatPhase)) * 0.55 + st.beatPulse * 0.45;
+  const stretchY = 1.0 + (bounce - 0.32) * 0.16 * b * groove;
+  const squashXZ = 1.0 / Math.sqrt(Math.max(0.78, stretchY));
+  const hop = Math.max(0, Math.sin(beatPhase)) * (0.065 + 0.055 * st.beatPulse) * localH * b * groove;
+
+  pivot.position.set(0, baseY + hop, 0);
+  pivot.rotation.set(nodX, twistY, rockZ);
+  pivot.scale.set(squashXZ, stretchY, squashXZ);
+}
+
+function updateCaneMusicDance(dt) {
   const safeDt = Math.min(dt, 0.05);
   let songElapsed = -1;
   if (jingleSource) {
@@ -2801,64 +2949,27 @@ function updateCaneMusicDance(dt) {
     const perfElapsed = (performance.now() - jingleStartPerfMs) / 1000;
     songElapsed = Math.max(audioElapsed, perfElapsed);
   }
+
+  // Scambia Cane Uncinetto <-> Ballo 3D appena parte la canzone, e rimettili a posto quando finisce
+  if (jingleSource && songElapsed >= 0.4 && !musicSwapActive) {
+    musicSwapActive = true;
+    triggerMusicPelucheSwap();
+  } else if (!jingleSource && musicSwapActive) {
+    musicSwapActive = false;
+    restoreMusicPelucheSwap();
+  }
+
   const shouldDance = Boolean(jingleSource && songElapsed >= 2.0);
-
-  caneDanceBlend = shouldDance
-    ? Math.min(1.0, caneDanceBlend + safeDt * 1.15)
-    : Math.max(0.0, caneDanceBlend - safeDt * 1.5);
-
-  const baseY = pivot.userData.baseY || 0;
-  const localH = pivot.userData.localHeight || 1.0;
-
-  if (caneDanceBlend <= 0.001) {
-    pivot.position.set(0, baseY, 0);
-    pivot.rotation.set(0, 0, 0);
-    pivot.scale.set(1, 1, 1);
-    caneBeatPulse = 0;
-    if (caneDanceNotified) {
-      caneDanceNotified = false;
-      pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 0; });
-    }
-    return;
-  }
-
-  if (!caneDanceNotified) {
-    caneDanceNotified = true;
-    pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 3; });
-    setStatus("🐶🎶 Il cane balla a ritmo di Jingle Bell Rock!", "#fde047");
-  }
-
   let bassEnergy = 0.45;
   if (shouldDance && jingleAnalyser && jingleFreqData) {
     jingleAnalyser.getByteFrequencyData(jingleFreqData);
     let sum = 0;
     for (let i = 0; i < 6; i++) sum += jingleFreqData[i];
-    bassEnergy = (sum / (6 * 255));
-    caneBeatAvg = THREE.MathUtils.lerp(caneBeatAvg, bassEnergy, 1.0 - Math.exp(-safeDt * 2.8));
-    const transient = THREE.MathUtils.clamp((bassEnergy - caneBeatAvg * 0.88) * 4.8, 0, 1);
-    caneBeatPulse = Math.max(transient, caneBeatPulse * Math.exp(-safeDt * 7.2));
-  } else {
-    caneBeatPulse *= Math.exp(-safeDt * 6.0);
+    bassEnergy = sum / (6 * 255);
   }
 
-  const groove = THREE.MathUtils.clamp(0.72 + bassEnergy * 0.65, 0.72, 1.28);
-  const musicTime = Math.max(0, songElapsed);
-  const beatPhase = musicTime * Math.PI * 2.0 * 2.0; // ~120 BPM (2 battiti al secondo)
-  const swayPhase = beatPhase * 0.5;                 // Dondolio destra-sinistra alternato sul beat
-
-  const b = caneDanceBlend * caneDanceBlend * (3 - 2 * caneDanceBlend);
-  const rockZ = Math.sin(swayPhase) * (0.24 + 0.11 * caneBeatPulse) * b * groove;
-  const twistY = Math.sin(swayPhase + 0.35) * (0.38 + 0.16 * caneBeatPulse) * b * groove;
-  const nodX = Math.abs(Math.sin(beatPhase)) * 0.15 * (0.55 + 0.45 * caneBeatPulse) * b * groove;
-
-  const bounce = Math.abs(Math.sin(beatPhase)) * 0.55 + caneBeatPulse * 0.45;
-  const stretchY = 1.0 + (bounce - 0.32) * 0.16 * b * groove;
-  const squashXZ = 1.0 / Math.sqrt(Math.max(0.78, stretchY));
-  const hop = Math.max(0, Math.sin(beatPhase)) * (0.065 + 0.055 * caneBeatPulse) * localH * b * groove;
-
-  pivot.position.set(0, baseY + hop, 0);
-  pivot.rotation.set(nodX, twistY, rockZ);
-  pivot.scale.set(squashXZ, stretchY, squashXZ);
+  updateSingleDogDance("cane_ceramica", dogDanceStates.cane_ceramica, shouldDance, songElapsed, bassEnergy, safeDt);
+  updateSingleDogDance("cane_peluche", dogDanceStates.cane_peluche, shouldDance, songElapsed, bassEnergy, safeDt);
 }
 
 function getLeftGrip() {
@@ -3871,10 +3982,11 @@ let lastLeftYPressMs = 0;
 let prevLeftXPressed = false;
 let prevLeftStickPressed = false;
 let prevRightAPressed = false;
+let prevRightBPressed = false;
 let calibP1 = null;
 let activeCalibFrame = null;
 
-// --- Scambio magico casuale degli oggetti 3D sul tasto A (controller destro) ---
+// --- Scambio magico casuale degli oggetti 3D sul tasto A (e ripristino su B, controller destro) ---
 const SHUFFLE_FIXED_IDS = new Set([
   "quadro_rosso",
   "quadro_albero",
@@ -3882,13 +3994,13 @@ const SHUFFLE_FIXED_IDS = new Set([
   "quadro_lenticolare",
   "orologio",
   "orologio_polso",
+  "ventaglio",
   "albero_koala",
 ]);
 
-// Cornice Oro e Ventaglio Sevilla girano ma possono finire SOLO sui posti fisici di:
-// Cornice Oro, Ventaglio Sevilla, Cane Uncinetto (peluche) e Diorama NY!
-const SHUFFLE_RESTRICTED_IDS = new Set(["cornice_oro", "ventaglio"]);
-const SHUFFLE_ALLOWED_FOR_RESTRICTED = new Set(["cornice_oro", "ventaglio", "cane_peluche", "diorama_ny"]);
+// Cornice Oro gira ma può finire SOLO sui posti fisici di Cornice Oro, Cane Uncinetto (peluche) e Diorama NY!
+const SHUFFLE_RESTRICTED_IDS = new Set(["cornice_oro"]);
+const SHUFFLE_ALLOWED_FOR_RESTRICTED = new Set(["cornice_oro", "cane_peluche", "diorama_ny"]);
 
 let shuffleAnims = [];
 const _shufPos = new THREE.Vector3();
@@ -4006,6 +4118,14 @@ function triggerMagicObjectShuffle() {
   shuffleAnims = [];
   for (let i = 0; i < items.length; i++) {
     const src = items[i];
+    if (!src.entry._shuffleHome) {
+      src.entry._shuffleHome = {
+        pos: src.entry.group.position.clone(),
+        rotY: src.entry.group.rotation.y,
+        scaleFactor: src.entry.scaleFactor,
+        slotOwnerId: src.slotOwnerId,
+      };
+    }
     const dst = items[perm[i]];
     src.entry._shuffleSlotOwnerId = dst.slotOwnerId;
     if (perm[i] === i) continue;
@@ -4013,41 +4133,50 @@ function triggerMagicObjectShuffle() {
     const targetScaleFactor = THREE.MathUtils.clamp(targetTotalScale / src.entry.baseScale, 0.15, 5.0);
     const clampedTotalScale = src.entry.baseScale * targetScaleFactor;
     const targetY = dst.slotBaseY - src.metrics.minY * clampedTotalScale;
-
-    const startPos = src.entry.group.position.clone();
     const targetPos = new THREE.Vector3(dst.slotX, targetY, dst.slotZ);
-    const dist = startPos.distanceTo(targetPos);
 
-    // Curva laterale morbida per evitare che gli oggetti si scontrino a mezz'aria
-    const dirXZ = new THREE.Vector3(targetPos.x - startPos.x, 0, targetPos.z - startPos.z);
-    const sideVec = dirXZ.lengthSq() > 1e-4
-      ? new THREE.Vector3(-dirXZ.z, 0, dirXZ.x).normalize()
-      : new THREE.Vector3(1, 0, 0);
-    const sideAmp = ((i % 2 === 0 ? 1 : -1) * Math.min(0.24, 0.08 + dist * 0.10));
-
-    let dRotY = dst.slotRotY - src.entry.group.rotation.y;
-    while (dRotY > Math.PI) dRotY -= Math.PI * 2;
-    while (dRotY < -Math.PI) dRotY += Math.PI * 2;
-
-    shuffleAnims.push({
-      entry: src.entry,
-      startPos,
+    pushArcMoveAnim(
+      src.entry,
       targetPos,
-      startRotY: src.entry.group.rotation.y,
-      dRotY,
-      startScaleFactor: src.entry.scaleFactor,
+      dst.slotRotY,
       targetScaleFactor,
-      elapsed: 0,
-      delay: (i / Math.max(items.length - 1, 1)) * 0.20,
-      duration: 1.75 + Math.min(0.65, dist * 0.22),
-      arcHeight: Math.min(0.55, 0.18 + dist * 0.16),
-      sideVec,
-      sideAmp,
-      done: false,
-    });
+      (i / Math.max(items.length - 1, 1)) * 0.20,
+      1.75,
+      i % 2 === 0 ? 1 : -1
+    );
   }
   pulseHaptics(0.6, 80);
   setStatus(`✨ Scambio magico di ${items.length} oggetti in corso...`, "#c4b5fd");
+}
+
+function triggerRestoreShuffledObjects() {
+  if (shuffleAnims.length > 0 || grabState) return;
+  const toRestore = [];
+  for (const entry of placedAssets.values()) {
+    if (!entry._shuffleHome || entry.wornOnWrist) continue;
+    toRestore.push(entry);
+  }
+  if (toRestore.length === 0) {
+    setStatus("Tutti gli oggetti sono già al loro posto originale!", "#7dd3fc");
+    return;
+  }
+  shuffleAnims = [];
+  toRestore.forEach((entry, i) => {
+    const h = entry._shuffleHome;
+    entry._shuffleSlotOwnerId = h.slotOwnerId;
+    pushArcMoveAnim(
+      entry,
+      h.pos,
+      h.rotY,
+      h.scaleFactor,
+      (i / Math.max(toRestore.length - 1, 1)) * 0.18,
+      1.65,
+      i % 2 === 0 ? -1 : 1
+    );
+    delete entry._shuffleHome;
+  });
+  pulseHaptics(0.65, 90);
+  setStatus("↺ Rimetto tutti gli oggetti al loro posto originale...", "#7dd3fc");
 }
 
 function updateShuffleAnims(dt) {
@@ -4333,6 +4462,7 @@ renderer.setAnimationLoop((time, frame) => {
   //   Sinistro Y (1 tap / doppio tap): riallinea ad ancora Quest o muri Room Setup
   //   Sinistro Stick: apri/chiudi menu
   //   Destro A: scambio magico casuale posizioni + adattamento altezze degli oggetti 3D
+  //   Destro B: riporta tutti gli oggetti scambiati al loro posto originale
   if (renderer.xr.isPresenting) {
     const sess = renderer.xr.getSession();
     const refSpace = renderer.xr.getReferenceSpace();
@@ -4340,6 +4470,7 @@ renderer.setAnimationLoop((time, frame) => {
     let xDown = false;
     let stickDown = false;
     let rightADown = false;
+    let rightBDown = false;
     let leftSrc = null;
     if (sess) {
       for (const src of sess.inputSources) {
@@ -4350,6 +4481,7 @@ renderer.setAnimationLoop((time, frame) => {
           if (src.gamepad.buttons[3]?.pressed) stickDown = true;
         } else if (src.handedness === "right" && src.gamepad) {
           if (src.gamepad.buttons[4]?.pressed) rightADown = true;
+          if (src.gamepad.buttons[5]?.pressed) rightBDown = true;
         }
       }
     }
@@ -4357,6 +4489,10 @@ renderer.setAnimationLoop((time, frame) => {
       triggerMagicObjectShuffle();
     }
     prevRightAPressed = rightADown;
+    if (rightBDown && !prevRightBPressed) {
+      triggerRestoreShuffledObjects();
+    }
+    prevRightBPressed = rightBDown;
     if (stickDown && !prevLeftStickPressed) {
       const next = !catalogGroup.visible;
       setCatalogVisible(next);
