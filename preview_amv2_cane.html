@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Anteprima ActionMeshV2 — Cane Ceramica</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at 50% 35%, #232a38 0%, #0f131b 100%);
+      color: #f3f4f6;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      height: 100vh;
+    }
+    #hud {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .panel {
+      background: rgba(15, 20, 30, 0.80);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      padding: 12px 16px;
+      pointer-events: auto;
+      max-width: 340px;
+    }
+    h1 { font-size: 0.98rem; color: #7dd3fc; margin-bottom: 4px; }
+    #status { font-size: 0.8rem; color: #cbd5e1; }
+    .controls {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      background: rgba(15, 20, 30, 0.84);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      padding: 8px 14px;
+      z-index: 10;
+    }
+    button {
+      background: #0ea5e9;
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.sec { background: rgba(255, 255, 255, 0.12); }
+    input[type=range] { width: 90px; accent-color: #38bdf8; }
+    label { font-size: 0.78rem; color: #cbd5e1; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <div class="panel">
+      <h1>🐶 ActionMeshV2 — Cane Ceramica</h1>
+      <div id="status">⏳ Caricamento cane_ceramica_dance_amv2.glb...</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="btn-play">⏸ Pausa</button>
+    <button id="btn-reset" class="sec">↺ Reset vista</button>
+    <label>Velocità <input id="spd" type="range" min="0.25" max="2.0" step="0.05" value="1.0" /></label>
+  </div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+    const statusEl = document.getElementById("status");
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.05, 30);
+    camera.position.set(0.0, 0.36, 0.92);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.16, 0);
+    controls.enableDamping = true;
+    controls.update();
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.35));
+    const key = new THREE.DirectionalLight(0xfffbeb, 1.4);
+    key.position.set(1.2, 2.5, 1.8);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0x93c5fd, 0.95);
+    rim.position.set(-1.5, 1.6, -1.6);
+    scene.add(rim);
+
+    // Base circolare di riferimento
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(0.45, 48),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78, metalness: 0.1 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+    const grid = new THREE.GridHelper(1.2, 12, 0x334155, 0x1e293b);
+    grid.position.y = 0.001;
+    scene.add(grid);
+
+    let mixer = null;
+    let action = null;
+    let playing = true;
+    let speed = 1.0;
+
+    const loader = new GLTFLoader();
+    loader.load(
+      "./assets/cane_ceramica_dance_amv2.glb?v=1",
+      (gltf) => {
+        const root = gltf.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+        const sc = 0.34 / maxDim;
+        root.scale.setScalar(sc);
+        root.position.set(-center.x * sc, -box.min.y * sc, -center.z * sc);
+        root.traverse((o) => { if (o.isSkinnedMesh) o.frustumCulled = false; });
+        scene.add(root);
+
+        if (gltf.animations && gltf.animations.length > 0) {
+          mixer = new THREE.AnimationMixer(root);
+          action = mixer.clipAction(gltf.animations[0]);
+          action.setLoop(THREE.LoopRepeat);
+          action.play();
+          statusEl.textContent = `✅ Loop attivo: "${gltf.animations[0].name}" (${gltf.animations[0].duration.toFixed(2)}s, ${gltf.animations[0].tracks.length} tracce) • Ruota col dito!`;
+        } else {
+          statusEl.textContent = "⚠ Nessuna traccia di animazione trovata nel GLB";
+        }
+      },
+      (ev) => {
+        if (ev.total) statusEl.textContent = `⏳ Download ${Math.round((ev.loaded / ev.total) * 100)}%...`;
+      },
+      (err) => {
+        console.error(err);
+        statusEl.textContent = `❌ Errore caricamento: ${err.message || err}`;
+      }
+    );
+
+    const btnPlay = document.getElementById("btn-play");
+    btnPlay.onclick = () => {
+      playing = !playing;
+      if (action) action.paused = !playing;
+      btnPlay.textContent = playing ? "⏸ Pausa" : "▶ Play";
+    };
+    document.getElementById("btn-reset").onclick = () => {
+      camera.position.set(0.0, 0.36, 0.92);
+      controls.target.set(0, 0.16, 0);
+      controls.update();
+    };
+    document.getElementById("spd").oninput = (e) => {
+      speed = parseFloat(e.target.value);
+      if (mixer) mixer.timeScale = speed;
+    };
+
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      if (mixer && playing) mixer.update(dt);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
