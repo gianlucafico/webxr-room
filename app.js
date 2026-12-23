@@ -1769,7 +1769,7 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
   }
   statusText.textContent = `Caricamento ${assetDef.label}...`;
   return new Promise((resolve) => {
-    const finalizeRoot = (root, lenticularObj = null) => {
+    const finalizeRoot = (root, lenticularObj = null, animations = null) => {
       const box = new THREE.Box3().setFromObject(root);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
@@ -1846,11 +1846,25 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
         wrapper.add(wristOccluder);
       }
 
+      let animMixer = null;
+      let animAction = null;
+      if (animations && animations.length > 0) {
+        root.traverse((o) => { if (o.isSkinnedMesh) o.frustumCulled = false; });
+        animMixer = new THREE.AnimationMixer(root);
+        animAction = animMixer.clipAction(animations[0]);
+        animAction.setLoop(THREE.LoopRepeat);
+        animAction.play();
+        animAction.paused = true;
+        animMixer.update(0);
+      }
+
       const entryObj = {
         gaze,
         lenticular: lenticularObj,
         wristOccluder,
         dancePivot,
+        animMixer,
+        animAction,
         def: assetDef,
         group: wrapper,
         baseScale,
@@ -1888,7 +1902,7 @@ function spawnAsset(assetDef, savedPose = null, indexOffset = 0) {
 
     gltfLoader.load(
       assetDef.file,
-      (gltf) => finalizeRoot(gltf.scene),
+      (gltf) => finalizeRoot(gltf.scene, null, gltf.animations),
       undefined,
       (err) => {
         console.error("GLB load error", assetDef.file, err);
@@ -2886,12 +2900,36 @@ function updateSingleDogDance(assetId, st, shouldDance, songElapsed, bassEnergy,
   const pivot = entry?.dancePivot;
   if (!pivot) return;
 
+  const baseY = pivot.userData.baseY || 0;
+  const localH = pivot.userData.localHeight || 1.0;
+
+  // Se il modello attivo ha una vera animazione scheletrica ActionMeshV2 (es. Cane Ceramica),
+  // usiamo quella direttamente al posto del dondolio rigido!
+  if (entry.animMixer && entry.animAction && (entry.variantIndex || 0) === 0) {
+    pivot.position.set(0, baseY, 0);
+    pivot.rotation.set(0, 0, 0);
+    pivot.scale.set(1, 1, 1);
+    if (shouldDance) {
+      if (!st.notified) {
+        st.notified = true;
+        pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 3; });
+        setStatus("🐶🎶 Cane Ceramica balla (ActionMeshV2)!", "#fde047");
+      }
+      entry.animAction.paused = false;
+      entry.animMixer.update(safeDt);
+    } else if (st.notified) {
+      st.notified = false;
+      entry.animAction.time = 0;
+      entry.animAction.paused = true;
+      entry.animMixer.update(0);
+      pivot.traverse((o) => { if (o.isMesh) o.renderOrder = 0; });
+    }
+    return;
+  }
+
   st.blend = shouldDance
     ? Math.min(1.0, st.blend + safeDt * 1.15)
     : Math.max(0.0, st.blend - safeDt * 1.5);
-
-  const baseY = pivot.userData.baseY || 0;
-  const localH = pivot.userData.localHeight || 1.0;
 
   if (st.blend <= 0.001) {
     pivot.position.set(0, baseY, 0);
