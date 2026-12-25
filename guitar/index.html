@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>FretVision XR — Gretsch 23 Tasti (Quest 3 Passthrough)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at top, #0f2922 0%, #090d16 70%);
+      color: #f3f4f6;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      height: 100vh;
+    }
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+    }
+    #hud {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 10;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .panel {
+      background: rgba(10, 16, 28, 0.84);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 16px;
+      padding: 14px 16px;
+      max-width: 440px;
+      max-height: calc(100vh - 110px);
+      overflow-y: auto;
+      pointer-events: auto;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    h1 {
+      font-size: 1.08rem;
+      margin-bottom: 4px;
+      color: #fde047;
+      letter-spacing: 0.3px;
+    }
+    .subtitle {
+      font-size: 0.78rem;
+      color: #7dd3fc;
+      margin-bottom: 8px;
+    }
+    #status-text {
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+      padding: 6px 10px;
+      background: rgba(30, 41, 59, 0.7);
+      border-radius: 8px;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .btn-sm {
+      background: rgba(255, 255, 255, 0.1);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-sm:hover { background: rgba(56, 189, 248, 0.25); border-color: #38bdf8; }
+    .btn-gold { background: rgba(180, 83, 9, 0.75); border-color: #facc15; }
+    .guide {
+      font-size: 0.76rem;
+      line-height: 1.45;
+      color: #cbd5e1;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .guide strong { color: #fde047; }
+    .guide ol { padding-left: 16px; margin-top: 4px; }
+    .guide li { margin-bottom: 3px; }
+    details {
+      margin-top: 8px;
+      font-size: 0.78rem;
+      color: #94a3b8;
+    }
+    details summary {
+      cursor: pointer;
+      color: #7dd3fc;
+      font-weight: 600;
+    }
+    textarea {
+      width: 100%;
+      height: 82px;
+      margin-top: 6px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 8px;
+      padding: 6px;
+      font-family: monospace;
+      font-size: 0.7rem;
+    }
+    .file-lbl {
+      display: inline-block;
+      margin-top: 6px;
+      background: #0f4c81;
+      color: #fff;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+    #ar-btn {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      background: linear-gradient(135deg, #059669, #0284c7);
+      color: #fff;
+      border: 1px solid rgba(253, 224, 71, 0.5);
+      border-radius: 999px;
+      padding: 15px 30px;
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      box-shadow: 0 10px 30px rgba(2, 132, 199, 0.45);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    #ar-btn:disabled {
+      background: #334155;
+      border-color: transparent;
+      box-shadow: none;
+      cursor: default;
+      opacity: 0.88;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <div id="hud">
+    <div class="panel">
+      <h1>🎸 FretVision XR — Gretsch 23 Tasti</h1>
+      <div class="subtitle">Note AR proiettate sui tasti reali • Meta Quest 3 Passthrough</div>
+      <div id="status-text">Caricamento...</div>
+
+      <div class="btn-row">
+        <button class="btn-sm" data-action="mode_song">🎵 Note</button>
+        <button class="btn-sm" data-action="mode_scale">🎸 Scale</button>
+        <button class="btn-sm" data-action="mode_chord">🎼 Accordi</button>
+        <button class="btn-sm" data-action="cycle_anchor">🎯 Tracker SX/DX/Fisso</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn-sm" data-action="prev_item">◀ Prec.</button>
+        <button class="btn-sm" data-action="play_pause">▶/⏸ Play</button>
+        <button class="btn-sm" data-action="restart">⏮ Inizio</button>
+        <button class="btn-sm" data-action="next_item">Succ. ▶</button>
+        <button class="btn-sm" data-action="toggle_synth">🎸 Synth</button>
+        <button class="btn-sm" data-action="toggle_mic">🎙 Mic</button>
+        <button class="btn-sm" data-action="toggle_wait">⏳ Wait</button>
+      </div>
+
+      <details>
+        <summary>📥 Importa tua Tab (.txt) o MIDI (.mid)</summary>
+        <label class="file-lbl">
+          📂 Carica file .mid o .txt
+          <input id="file-import" type="file" accept=".mid,.midi,.txt,.tab" style="display:none" />
+        </label>
+        <textarea id="tab-paste" placeholder="Oppure incolla qui una ASCII Tab (6 righe e| B| G| D| A| E|)..."></textarea>
+        <button class="btn-sm btn-gold" id="btn-parse-paste" style="margin-top:4px">✨ Carica Tab Incollata</button>
+      </details>
+
+      <div class="guide">
+        <strong>Come agganciare &amp; calibrare sulla Gretsch (30 secondi):</strong>
+        <ol>
+          <li>Fissa <strong>1 controller</strong> (es. Sinistro) con un elastico morbido o velcro sulla <strong>paletta</strong> (o sul corno superiore del corpo) con la <strong>faccia coi pulsanti rivolta verso di te/il visore</strong> (così i LED IR sono sempre ben visibili).</li>
+          <li>Entra in <strong>Passthrough AR</strong> e premi <strong>🎯 CALIBRA 3PT</strong> sul pannello 3D.</li>
+          <li>Con l'altro controller tocca con il <strong>pallino ciano</strong>: (1) Capotasto 6ª corda Mi basso → (2) Capotasto 1ª corda Mi cantino → (3) Barretta 12° tasto al centro. Fatto! Appoggia il secondo controller e suona a mani libere.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <button id="ar-btn">Verifica supporto WebXR...</button>
+
+  <script type="module" src="./app.js?v=1"></script>
+</body>
+</html>
