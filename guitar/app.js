@@ -58,6 +58,10 @@ const state = {
   calHeadLocal: null,
   isCalibrated: false,
   trackerVisible: false,
+  trackerSourceType: "", // "input" | "tracked" | ""
+  debugSourcesStr: "",
+  hasAnchorMatrix: false,
+  lastAnchorMatrix: new THREE.Matrix4(),
 
   // Geometria manico (valori default Gretsch 24.6" / 625mm, 23 tasti, capotasto 43mm)
   scaleLength: 0.625,
@@ -568,24 +572,26 @@ function createStylusTip() {
   return grp;
 }
 
-for (let i = 0; i < 2; i++) {
+for (let i = 0; i < 4; i++) {
   const ctrl = renderer.xr.getController(i);
   const ray = createRayLine();
   const stylus = createStylusTip();
   ctrl.add(ray);
   ctrl.add(stylus);
-  ctrl.userData = { ray, stylus, index: i, handedness: null, isHand: false };
+  ctrl.userData = { ray, stylus, index: i, handedness: null, isHand: false, connected: false };
 
   ctrl.addEventListener("connected", (ev) => {
     const src = ev.data;
     ctrl.userData.handedness = src.handedness || null;
     ctrl.userData.isHand = Boolean(src.hand);
+    ctrl.userData.connected = true;
     inputMeta.set(ctrl, { handedness: src.handedness, inputSource: src });
     refreshPanelTexture();
   });
   ctrl.addEventListener("disconnected", () => {
     ctrl.userData.handedness = null;
     ctrl.userData.isHand = false;
+    ctrl.userData.connected = false;
     inputMeta.delete(ctrl);
     refreshPanelTexture();
   });
@@ -608,15 +614,41 @@ for (let i = 0; i < 2; i++) {
   hands.push(hand);
 }
 
-function getAnchorObject() {
-  if (state.anchorMode === "fixed") return null;
-  for (let i = 0; i < 2; i++) {
-    const c = controllers[i];
-    if (c.userData.handedness === state.anchorMode && !c.userData.isHand) {
-      return controllerGrips[i];
+// Lettura diretta da WebXR XRFrame: supporta SIA session.inputSources SIA session.trackedSources!
+// Su Meta Quest 3, quando lasci un controller fermo/fissato sulla chitarra, il visore lo sposta
+// in session.trackedSources (che Three.js ignora), ma la sua posa 6DoF continua a essere tracciata!
+function readNativeAnchorPose(frame) {
+  if (state.anchorMode === "fixed" || !frame) return null;
+  const session = renderer.xr.getSession();
+  const refSpace = renderer.xr.getReferenceSpace();
+  if (!session || !refSpace) return null;
+
+  const diag = [];
+  let found = null;
+
+  const scanList = (list, tag) => {
+    if (!list) return;
+    for (const src of list) {
+      if (!src) continue;
+      const h = src.handedness === "left" ? "SX" : src.handedness === "right" ? "DX" : "?";
+      const kind = src.hand ? "Mano" : "Ctrl";
+      diag.push(`${kind}${h}:${tag}`);
+      if (!found && !src.hand && src.handedness === state.anchorMode) {
+        const space = src.gripSpace || src.targetRaySpace;
+        if (space) {
+          const pose = frame.getPose(space, refSpace);
+          if (pose) {
+            found = { pose, tag };
+          }
+        }
+      }
     }
-  }
-  return null;
+  };
+
+  scanList(session.inputSources, "in");
+  scanList(session.trackedSources, "trk");
+  state.debugSourcesStr = diag.length > 0 ? diag.join(" ") : "nessuna";
+  return found;
 }
 
 function isCalibrationPointer(ctrl) {
@@ -655,16 +687,14 @@ function cancelCalibration() {
 }
 
 function recordCalibrationPoint(worldPoint) {
-  const anchor = getAnchorObject();
   let localPt = worldPoint.clone();
 
   if (state.anchorMode !== "fixed") {
-    if (!anchor) {
+    if (!state.hasAnchorMatrix) {
       audio.playClick(false);
       return;
     }
-    anchor.updateMatrixWorld(true);
-    tmpMatInv.copy(anchor.matrixWorld).invert();
+    tmpMatInv.copy(state.lastAnchorMatrix).invert();
     localPt.applyMatrix4(tmpMatInv);
   }
 
@@ -683,9 +713,8 @@ function recordCalibrationPoint(worldPoint) {
   // Passo 3 completato -> calcola geometria esatta del manico!
   camera.getWorldPosition(tmpHeadPos);
   let headLocal = tmpHeadPos.clone();
-  if (state.anchorMode !== "fixed" && anchor) {
-    anchor.updateMatrixWorld(true);
-    tmpMatInv.copy(anchor.matrixWorld).invert();
+  if (state.anchorMode !== "fixed" && state.hasAnchorMatrix) {
+    tmpMatInv.copy(state.lastAnchorMatrix).invert();
     headLocal.applyMatrix4(tmpMatInv);
   }
   state.calHeadLocal = headLocal;
@@ -876,23 +905,28 @@ function refreshPanelTexture() {
   ctx.fillText("FRETVISION XR • GRETSCH 23 TASTI", 34, 48);
 
   // Badge Stato Tracking + Accordatore Live
+  const sideLbl = state.anchorMode === "left" ? "SX" : "DX";
   const trkLabel =
     state.anchorMode === "fixed"
       ? "🟡 FISSO"
       : state.trackerVisible
-      ? `🟢 TRACKER ${state.anchorMode === "left" ? "SX" : "DX"} OK`
-      : `🔴 CTRL ${state.anchorMode === "left" ? "SX" : "DX"} NON VISTO`;
+      ? state.trackerSourceType === "trk"
+        ? `🟢 TRACKER ${sideLbl} OK (FERMO)`
+        : `🟢 TRACKER ${sideLbl} OK`
+      : `🔴 CTRL ${sideLbl} NON VISTO`;
   ctx.textAlign = "right";
   ctx.font = "bold 23px system-ui, sans-serif";
   ctx.fillStyle = state.anchorMode === "fixed" ? "#facc15" : state.trackerVisible ? "#4ade80" : "#f87171";
   ctx.fillText(trkLabel, W - 34, 46);
 
-  // Info Scala / Accordatore riga 2
+  // Info Scala / Diagnostica / Accordatore riga 2
   ctx.textAlign = "left";
-  ctx.font = "20px system-ui, sans-serif";
+  ctx.font = "19px system-ui, sans-serif";
   ctx.fillStyle = "#94a3b8";
   const calTxt = state.isCalibrated
     ? `Scala: ${(state.scaleLength * 1000).toFixed(0)}mm • Capotasto: ${(state.nutWidth * 1000).toFixed(1)}mm`
+    : state.debugSourcesStr
+    ? `Visti: ${state.debugSourcesStr}`
     : "Non ancora calibrata — premi CALIBRA 3 PUNTI";
   ctx.fillText(calTxt, 34, 84);
 
@@ -1458,7 +1492,11 @@ function updateFallingNotes(dt, nowMs) {
 let lastTime = performance.now();
 let lastHudRefresh = 0;
 
-renderer.setAnimationLoop((nowMs) => {
+const tmpAnchorPos = new THREE.Vector3();
+const tmpAnchorQuat = new THREE.Quaternion();
+const tmpAnchorScl = new THREE.Vector3();
+
+renderer.setAnimationLoop((nowMs, frame) => {
   const dt = Math.min(0.05, (nowMs - lastTime) / 1000);
   lastTime = nowMs;
 
@@ -1467,26 +1505,24 @@ renderer.setAnimationLoop((nowMs) => {
   panelMesh.visible = inXR;
 
   if (inXR) {
-    // 1) Aggiorna posa dell'ancora chitarra dal controller fissato sulla Gretsch!
-    const anchor = getAnchorObject();
+    // 1) Aggiorna posa dell'ancora chitarra leggendo SIA inputSources SIA trackedSources!
     if (state.anchorMode !== "fixed") {
-      if (anchor && anchor.matrixWorld) {
-        anchor.updateMatrixWorld(true);
-        const pos = new THREE.Vector3();
-        const quat = new THREE.Quaternion();
-        const scl = new THREE.Vector3();
-        anchor.matrixWorld.decompose(pos, quat, scl);
-        const valid = pos.lengthSq() > 0.0001;
-        state.trackerVisible = valid;
-        if (valid) {
-          guitarAnchorGroup.position.copy(pos);
-          guitarAnchorGroup.quaternion.copy(quat);
-        }
+      const nativeHit = readNativeAnchorPose(frame);
+      if (nativeHit && nativeHit.pose) {
+        state.lastAnchorMatrix.fromArray(nativeHit.pose.transform.matrix);
+        state.lastAnchorMatrix.decompose(tmpAnchorPos, tmpAnchorQuat, tmpAnchorScl);
+        state.hasAnchorMatrix = true;
+        state.trackerVisible = true;
+        state.trackerSourceType = nativeHit.tag;
+        guitarAnchorGroup.position.copy(tmpAnchorPos);
+        guitarAnchorGroup.quaternion.copy(tmpAnchorQuat);
       } else {
         state.trackerVisible = false;
+        state.trackerSourceType = "";
       }
     } else {
       state.trackerVisible = true;
+      state.trackerSourceType = "fixed";
       guitarAnchorGroup.position.set(0, 0, 0);
       guitarAnchorGroup.quaternion.identity();
     }
@@ -1494,8 +1530,13 @@ renderer.setAnimationLoop((nowMs) => {
     // 2) Mostra punta ciano di calibrazione solo sul controller puntatore durante calibrazione
     //    e nasconde il raggio sul controller fissato alla chitarra!
     let cursorHit = null;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < controllers.length; i++) {
       const c = controllers[i];
+      if (!c.userData.connected) {
+        c.userData.ray.visible = false;
+        c.userData.stylus.visible = false;
+        continue;
+      }
       const isAnchorCtrl = state.anchorMode !== "fixed" && c.userData.handedness === state.anchorMode && !c.userData.isHand;
       c.userData.ray.visible = !isAnchorCtrl;
       c.userData.stylus.visible = state.calibrating && !isAnchorCtrl && !c.userData.isHand;
@@ -1635,8 +1676,13 @@ async function initWebXRButton() {
   arBtn.onclick = async () => {
     audio.ensureContext();
     try {
+      const noHandsEl = document.getElementById("chk-no-hands");
+      const disableHands = Boolean(noHandsEl && noHandsEl.checked);
+      const optFeatures = disableHands
+        ? ["local-floor", "anchors"]
+        : ["local-floor", "hand-tracking", "anchors"];
       const session = await navigator.xr.requestSession("immersive-ar", {
-        optionalFeatures: ["local-floor", "hand-tracking", "anchors"],
+        optionalFeatures: optFeatures,
       });
       if (typeof renderer.xr.setFramebufferScaleFactor === "function") {
         try { renderer.xr.setFramebufferScaleFactor(1.4); } catch (_) {}

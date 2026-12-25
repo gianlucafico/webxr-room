@@ -182,6 +182,11 @@
         <button class="btn-sm" data-action="toggle_wait">⏳ Wait</button>
       </div>
 
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.78rem;color:#fde047;margin:6px 0 8px;cursor:pointer;">
+        <input id="chk-no-hands" type="checkbox" />
+        <span>Modalità Solo Controller (disattiva Hand Tracking se il Quest stacca il controller fermo)</span>
+      </label>
+
       <details>
         <summary>📥 Importa tua Tab (.txt) o MIDI (.mid)</summary>
         <label class="file-lbl">
@@ -205,6 +210,6 @@
 
   <button id="ar-btn">Verifica supporto WebXR...</button>
 
-  <script type="module" src="./app.js?v=1"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>
