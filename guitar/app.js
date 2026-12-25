@@ -33,7 +33,7 @@ const state = {
   mode: "song",
   // Modalità tracking: "left" (ctrl SX sulla chitarra), "right" (ctrl DX), "fixed" (spazio fisso)
   anchorMode: "left",
-  showGrid: true,
+  showGrid: false,
   showFingerNumbers: true,
 
   // Canzoni & playback
@@ -207,14 +207,19 @@ function buildDesktopGretschModel() {
     desktopGretschGroup.add(pu);
   }
 
-  // Segnatasti "Thumbnail" perlati Gretsch
-  const inlayMat = new THREE.MeshStandardMaterial({ color: 0xe8e2d0, roughness: 0.3, metalness: 0.1 });
-  for (const f of [3, 5, 7, 9, 12, 15, 17, 19, 21]) {
-    const ix = fretFingerX(f);
-    const iy = (state.flipStringY ? -1 : 1) * neckWidthAt(ix) * 0.34;
-    const dot = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.0055, 0.001), inlayMat);
-    dot.position.set(ix, iy, -0.0015);
-    desktopGretschGroup.add(dot);
+  // 6 corde metalliche SOLO per il modello 3D anteprima desktop (nascoste in AR!)
+  const maxX = fretBarX(NUM_FRETS);
+  for (let s = 0; s < 6; s++) {
+    const pts = [
+      new THREE.Vector3(0, stringYAt(0, s), 0.0005),
+      new THREE.Vector3(maxX + 0.14, stringYAt(maxX, s), 0.0005),
+    ];
+    desktopGretschGroup.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({ color: 0xd1d5db, transparent: true, opacity: 0.75 })
+      )
+    );
   }
 }
 
@@ -275,79 +280,74 @@ function getSmallLabelTexture(text, color = "#e2e8f0") {
   return tex;
 }
 
+function getCleanNumberTexture(text, colorHex, isHit = false) {
+  const key = `num|${text}|${colorHex}|${isHit ? 1 : 0}`;
+  if (labelTexCache.has(key)) return labelTexCache.get(key);
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, 128, 128);
+
+  // Solo il numero puro, nitidissimo e leggibile in Passthrough (nessun quadrato o disco opaco!)
+  ctx.font = text.length > 1 ? "900 72px system-ui, -apple-system, sans-serif" : "900 84px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  // Contorno scuro sottile per contrasto perfetto sulle corde vere
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = isHit ? "rgba(20, 83, 45, 0.95)" : "rgba(5, 10, 20, 0.92)";
+  ctx.strokeText(text, 64, 66);
+
+  // Alone luminoso leggero
+  ctx.shadowColor = isHit ? "#fde047" : colorHex;
+  ctx.shadowBlur = isHit ? 18 : 10;
+  ctx.fillStyle = isHit ? "#fef08a" : colorHex;
+  ctx.fillText(text, 64, 66);
+
+  // Secondo passaggio nitido senza blur
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = isHit ? "#ffffff" : colorHex;
+  ctx.fillText(text, 64, 66);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  labelTexCache.set(key, tex);
+  return tex;
+}
+
 function rebuildFretboardGrid() {
   while (gridGroup.children.length > 0) {
     const ch = gridGroup.children.pop();
     if (ch.geometry) ch.geometry.dispose();
   }
 
-  const maxX = fretBarX(NUM_FRETS);
-
-  // 24 barrette (0 = Capotasto evidenziato in oro, 1..23 = tasti Gretsch)
+  // Solo sottilissime barrette verticali sui tasti (attive solo se l'utente preme "Griglia").
+  // Nessuna corda virtuale e nessun numero sopra il manico per lasciare le corde vere 100% visibili!
   for (let f = 0; f <= NUM_FRETS; f++) {
     const x = fretBarX(f);
     const hw = neckWidthAt(x) * 0.5;
     const isNut = f === 0;
     const isOctave = f === 12;
-    const thickness = isNut ? 0.0032 : isOctave ? 0.0022 : 0.0011;
+    const thickness = isNut ? 0.0022 : isOctave ? 0.0016 : 0.0008;
     const color = isNut ? 0xfacc15 : isOctave ? 0x38bdf8 : 0x94a3b8;
-    const opacity = isNut ? 0.92 : isOctave ? 0.78 : 0.42;
+    const opacity = isNut ? 0.75 : isOctave ? 0.6 : 0.28;
 
     const bar = new THREE.Mesh(
-      new THREE.BoxGeometry(thickness, hw * 2, 0.0008),
+      new THREE.BoxGeometry(thickness, hw * 2, 0.0006),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false })
     );
-    bar.position.set(x, 0, 0.0012);
+    bar.position.set(x, 0, 0.001);
     gridGroup.add(bar);
-
-    // Numeri tasti guida sopra il bordo superiore del manico
-    if ([3, 5, 7, 9, 12, 15, 17, 19, 21, 23].includes(f)) {
-      const fx = fretFingerX(f);
-      const topY = (state.flipStringY ? -1 : 1) * (neckWidthAt(fx) * 0.5 + 0.013);
-      const sp = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: getSmallLabelTexture(String(f), f === 12 ? "#38bdf8" : "#cbd5e1"),
-          transparent: true,
-          depthTest: false,
-        })
-      );
-      sp.scale.set(0.021, 0.0105, 1);
-      sp.position.set(fx, topY, 0.003);
-      gridGroup.add(sp);
-    }
   }
 
-  // 6 corde colorate traslucide + nomi corde al capotasto
-  for (let s = 0; s < 6; s++) {
-    const y0 = stringYAt(0, s);
-    const y1 = stringYAt(maxX, s);
-    const pts = [new THREE.Vector3(0, y0, 0.0018), new THREE.Vector3(maxX, y1, 0.0018)];
-    const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    const mat = new THREE.LineBasicMaterial({
-      color: STRING_COLORS[s],
-      transparent: true,
-      opacity: 0.55,
-    });
-    gridGroup.add(new THREE.Line(geo, mat));
-
-    // Etichetta corda (E A D G B e) prima del capotasto
-    const lbl = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: getBadgeTexture(STRING_NAMES[s], STRING_COLORS[s], "#ffffff", "#0f172a"),
-        transparent: true,
-        depthTest: false,
-      })
-    );
-    lbl.scale.set(0.009, 0.009, 1);
-    lbl.position.set(-0.016, y0, 0.004);
-    gridGroup.add(lbl);
-  }
-
+  gridGroup.visible = state.showGrid;
   buildDesktopGretschModel();
 }
 
 // ============================================================================
-// Pool Note Che Scendono (Zero allocazioni nel loop 90Hz!)
+// Pool Note Che Scendono (Solo il numeretto pulito che scende sul tasto!)
 // ============================================================================
 const fallingGroup = new THREE.Group();
 fretboardGroup.add(fallingGroup);
@@ -356,72 +356,15 @@ const NOTE_POOL_SIZE = 44;
 const LOOKAHEAD_BEATS = 3.6;
 const DROP_HEIGHT_M = 0.21; // altezza in metri da cui scendono le note verso i tasti
 
-const discGeo = new THREE.CylinderGeometry(0.0072, 0.0072, 0.0034, 20);
-discGeo.rotateX(Math.PI / 2);
-const ringGeo = new THREE.RingGeometry(0.0052, 0.0088, 24);
-const openBarGeo = new THREE.BoxGeometry(0.006, 0.011, 0.0034);
-const tailGeo = new THREE.BoxGeometry(0.0045, 0.0045, 1.0);
-const stemGeo = new THREE.CylinderGeometry(0.00055, 0.00055, 1.0, 6);
-stemGeo.rotateX(Math.PI / 2);
-
 const notePool = [];
 for (let i = 0; i < NOTE_POOL_SIZE; i++) {
-  const root = new THREE.Group();
-  root.visible = false;
-
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96 });
-  const headMesh = new THREE.Mesh(discGeo, headMat);
-  root.add(headMesh);
-
-  const openMesh = new THREE.Mesh(openBarGeo, headMat);
-  openMesh.visible = false;
-  root.add(openMesh);
-
-  const badgeSprite = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false }));
-  badgeSprite.scale.set(0.0135, 0.0135, 1);
-  badgeSprite.position.z = 0.003;
-  root.add(badgeSprite);
-
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 });
-  const tailMesh = new THREE.Mesh(tailGeo, tailMat);
-  tailMesh.visible = false;
-  root.add(tailMesh);
-
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.9,
-    depthWrite: false,
-  });
-  const targetRing = new THREE.Mesh(ringGeo, ringMat);
-  fallingGroup.add(targetRing);
-  targetRing.visible = false;
-
-  const stemMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0.25,
-    depthWrite: false,
-  });
-  const stemMesh = new THREE.Mesh(stemGeo, stemMat);
-  fallingGroup.add(stemMesh);
-  stemMesh.visible = false;
-
-  fallingGroup.add(root);
-  notePool.push({
-    root,
-    headMesh,
-    openMesh,
-    headMat,
-    badgeSprite,
-    tailMesh,
-    tailMat,
-    targetRing,
-    ringMat,
-    stemMesh,
-    stemMat,
-  });
+  const badgeSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false })
+  );
+  badgeSprite.scale.set(0.017, 0.017, 1);
+  badgeSprite.visible = false;
+  fallingGroup.add(badgeSprite);
+  notePool.push({ badgeSprite });
 }
 
 // Banner accordo corrente galleggiante sopra il manico
@@ -1349,9 +1292,7 @@ function onPointerSelect(ctrl) {
 function updateFallingNotes(dt, nowMs) {
   if (state.mode !== "song") {
     for (const p of notePool) {
-      p.root.visible = false;
-      p.targetRing.visible = false;
-      p.stemMesh.visible = false;
+      p.badgeSprite.visible = false;
     }
     chordBannerSprite.visible = false;
     return;
@@ -1441,70 +1382,28 @@ function updateFallingNotes(dt, nowMs) {
     const isHitNow = Math.abs(delta) < 0.14 || (delta < 0 && delta + n.dur > 0);
     const isFlashing = (state.hitFlashUntil.get(`${n.s}_${n.f}`) || 0) > nowMs;
 
-    // Altezza Z perpendicolare alla tastiera (0.005 = sul tasto, DROP_HEIGHT_M = in arrivo)
+    // Altezza Z perpendicolare alla tastiera (0.004 = appoggiato sul tasto, DROP_HEIGHT_M = in arrivo)
     const frac = Math.max(0, Math.min(1, delta / LOOKAHEAD_BEATS));
-    const zPos = 0.0055 + frac * DROP_HEIGHT_M;
+    const zPos = 0.004 + frac * DROP_HEIGHT_M;
 
-    p.root.visible = true;
-    p.root.position.set(x, y, zPos);
-
-    const isOpen = n.f === 0;
-    p.headMesh.visible = !isOpen;
-    p.openMesh.visible = isOpen;
-    p.headMat.color.set(isFlashing ? "#ffffff" : colHex);
-
-    const scalePulse = isHitNow ? 1.28 : 1.0 - frac * 0.18;
-    p.root.scale.setScalar(scalePulse);
-
-    // Badge numero tasto (o dito)
+    // Solo il numeretto pulito che scende fino al tasto (niente quadrati, code o linee ingombranti!)
     const badgeText = state.showFingerNumbers
       ? String(n.f)
       : n.finger > 0
-      ? `D${n.finger}`
+      ? String(n.finger)
       : "0";
-    p.badgeSprite.material.map = getBadgeTexture(
-      badgeText,
-      isFlashing ? "#22c55e" : colHex,
-      "#ffffff",
-      isHitNow ? "#fef08a" : "#0f172a"
-    );
 
-    // Coda sustain se durata > 0.55 beat
-    if (n.dur > 0.55) {
-      const tailLen = Math.min(DROP_HEIGHT_M * 0.75, (n.dur / LOOKAHEAD_BEATS) * DROP_HEIGHT_M);
-      p.tailMesh.visible = true;
-      p.tailMesh.scale.set(1, 1, tailLen);
-      p.tailMesh.position.set(0, 0, tailLen * 0.5 + 0.002);
-      p.tailMat.color.set(colHex);
-    } else {
-      p.tailMesh.visible = false;
-    }
-
-    // Anello bersaglio fisso sul tasto vero che si stringe man mano che la nota scende!
-    p.targetRing.visible = true;
-    p.targetRing.position.set(x, y, 0.0032);
-    const ringScale = isHitNow ? 1.35 : 0.95 + frac * 1.35;
-    p.targetRing.scale.setScalar(ringScale);
-    p.ringMat.color.set(isHitNow || isFlashing ? "#fde047" : colHex);
-    p.ringMat.opacity = isHitNow ? 0.98 : 0.28 + (1 - frac) * 0.65;
-
-    // Linea guida verticale sottile dalla nota che scende al tasto esatto
-    if (zPos > 0.015) {
-      p.stemMesh.visible = true;
-      const stemLen = zPos - 0.004;
-      p.stemMesh.scale.set(1, 1, stemLen);
-      p.stemMesh.position.set(x, y, 0.004 + stemLen * 0.5);
-      p.stemMat.color.set(colHex);
-    } else {
-      p.stemMesh.visible = false;
-    }
+    p.badgeSprite.visible = true;
+    p.badgeSprite.position.set(x, y, zPos);
+    p.badgeSprite.material.map = getCleanNumberTexture(badgeText, colHex, isHitNow || isFlashing);
+    p.badgeSprite.material.opacity = isHitNow ? 1.0 : 0.45 + (1 - frac) * 0.55;
+    const sz = isHitNow ? 0.021 : 0.0145 + (1 - frac) * 0.0035;
+    p.badgeSprite.scale.set(sz, sz, 1);
   }
 
   // Nasconde elementi inutilizzati del pool
   for (let i = poolIdx; i < NOTE_POOL_SIZE; i++) {
-    notePool[i].root.visible = false;
-    notePool[i].targetRing.visible = false;
-    notePool[i].stemMesh.visible = false;
+    notePool[i].badgeSprite.visible = false;
   }
 
   // Mostra nome accordo se presente (sempre sopra il bordo superiore del manico)
