@@ -711,19 +711,26 @@ function recordCalibrationPoint(worldPoint) {
   }
 
   // Passo 3 completato -> calcola geometria esatta del manico!
-  camera.getWorldPosition(tmpHeadPos);
-  let headLocal = tmpHeadPos.clone();
+  // Calcola la direzione "davanti al chitarrista" (verso la stanza + leggermente in alto),
+  // perché il lato corde di una chitarra guarda SEMPRE in avanti/alto rispetto al corpo del musicista!
+  const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  camFwd.y = 0;
+  if (camFwd.lengthSq() < 0.0001) camFwd.set(0, 0, -1);
+  camFwd.normalize();
+  const desiredFrontWorld = camFwd.multiplyScalar(0.85).add(new THREE.Vector3(0, 0.52, 0)).normalize();
+
+  // Trasforma la direzione (vettore, non punto!) nello spazio locale dell'ancora
+  let desiredFrontLocal = desiredFrontWorld.clone();
   if (state.anchorMode !== "fixed" && state.hasAnchorMatrix) {
     tmpMatInv.copy(state.lastAnchorMatrix).invert();
-    headLocal.applyMatrix4(tmpMatInv);
+    desiredFrontLocal.transformDirection(tmpMatInv).normalize();
   }
-  state.calHeadLocal = headLocal;
 
   applyCalibrationFromThreePoints(
     state.calPointsLocal[0],
     state.calPointsLocal[1],
     state.calPointsLocal[2],
-    headLocal
+    desiredFrontLocal
   );
 
   state.calibrating = false;
@@ -736,7 +743,7 @@ function recordCalibrationPoint(worldPoint) {
   updateHtmlStatus();
 }
 
-function applyCalibrationFromThreePoints(pNutHigh, pNutLow, pFret12, headPt) {
+function applyCalibrationFromThreePoints(pNutHigh, pNutLow, pFret12, desiredFrontDir) {
   const nutCenter = pNutHigh.clone().add(pNutLow).multiplyScalar(0.5);
   const rawWidth = pNutHigh.distanceTo(pNutLow);
   const dist12 = nutCenter.distanceTo(pFret12);
@@ -754,9 +761,9 @@ function applyCalibrationFromThreePoints(pNutHigh, pNutLow, pFret12, headPt) {
   // zAxis = normale uscente dalla tastiera
   const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
 
-  // Garantisce che +Z punti SEMPRE verso il volto del chitarrista (destrorsi & mancini!)
-  const toHead = headPt.clone().sub(pFret12);
-  if (zAxis.dot(toHead) < 0) {
+  // Garantisce che +Z punti SEMPRE dal lato CORDE (davanti la chitarra verso la stanza/alto),
+  // mai da dietro il manico! Funziona sia per destrorsi che per mancini.
+  if (zAxis.dot(desiredFrontDir) < 0) {
     yAxis.negate();
     zAxis.crossVectors(xAxis, yAxis).normalize();
     state.flipStringY = true;
@@ -774,6 +781,19 @@ function applyCalibrationFromThreePoints(pNutHigh, pNutLow, pFret12, headPt) {
   rebuildStaticOverlay();
 }
 
+// Capovolge al volo di 180° attorno all'asse del manico (se mai le note venissero da dietro)
+function flipFretboardSide() {
+  const qFlip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+  state.neckQuat.multiply(qFlip);
+  state.flipStringY = !state.flipStringY;
+  state.fineOffset.y *= -1;
+  state.fineOffset.z *= -1;
+  applyNeckTransformToGroup();
+  rebuildFretboardGrid();
+  rebuildStaticOverlay();
+  saveCalibration();
+}
+
 function applyNeckTransformToGroup() {
   fretboardGroup.position.copy(state.neckPos);
   fretboardGroup.quaternion.copy(state.neckQuat);
@@ -786,6 +806,7 @@ function applyNeckTransformToGroup() {
 function saveCalibration() {
   try {
     const payload = {
+      calVersion: 2,
       anchorMode: state.anchorMode,
       scaleLength: state.scaleLength,
       nutWidth: state.nutWidth,
@@ -812,6 +833,13 @@ function loadCalibration() {
     state.neckQuat.fromArray(d.neckQuat);
     state.fineOffset = d.fineOffset || { x: 0, y: 0, z: 0 };
     state.isCalibrated = true;
+    // Migrazione automatica v1 -> v2: ribalta subito la vecchia calibrazione sul lato DAVANTI!
+    if ((d.calVersion || 1) < 2) {
+      const qFlip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+      state.neckQuat.multiply(qFlip);
+      state.flipStringY = !state.flipStringY;
+      saveCalibration();
+    }
     applyNeckTransformToGroup();
     return true;
   } catch (_) {
@@ -1121,13 +1149,14 @@ function refreshPanelTexture() {
   drawRoundBtn(ctx, "nudge_zp", 706, y5 + 6, 126, 60, "Z + Lon.", false, "#1e293b");
   drawRoundBtn(ctx, "nudge_reset", 846, y5 + 6, 244, 60, "↺ Reset Offset", false, "#475569");
 
-  // RIGA 6: Riposiziona pannello + Legenda corde
+  // RIGA 6: Riposiziona pannello + Inverti lato + Etichette + Legenda corde
   const y6 = 582;
-  drawRoundBtn(ctx, "recenter_panel", 30, y6, 300, 62, "📌 PORTA PANNELLO QUI", false, "#0f4c81");
-  drawRoundBtn(ctx, "toggle_fingers", 345, y6, 270, 62, state.showFingerNumbers ? "Etichette: TASTO" : "Etichette: DITO", true, "#334155", "#334155");
+  drawRoundBtn(ctx, "recenter_panel", 30, y6, 210, 62, "📌 PANNELLO", false, "#0f4c81");
+  drawRoundBtn(ctx, "flip_side", 252, y6, 200, 62, "🔄 INVERTI LATO", false, "#7c2d12");
+  drawRoundBtn(ctx, "toggle_fingers", 464, y6, 162, 62, state.showFingerNumbers ? "TASTO" : "DITO", true, "#334155", "#334155");
 
   // Legenda colori 6 corde in basso a destra
-  let lx = 640;
+  let lx = 644;
   for (let s = 0; s < 6; s++) {
     ctx.fillStyle = STRING_COLORS[s];
     ctx.beginPath();
@@ -1252,6 +1281,7 @@ async function handleAction(id) {
     case "nudge_zp": state.fineOffset.z += 0.002; applyNeckTransformToGroup(); saveCalibration(); break;
     case "nudge_reset": state.fineOffset = { x: 0, y: 0, z: 0 }; applyNeckTransformToGroup(); saveCalibration(); break;
     case "recenter_panel": placePanelInFrontOfUser(); break;
+    case "flip_side": flipFretboardSide(); break;
     case "toggle_fingers": state.showFingerNumbers = !state.showFingerNumbers; break;
   }
   refreshPanelTexture();
@@ -1477,9 +1507,10 @@ function updateFallingNotes(dt, nowMs) {
     notePool[i].stemMesh.visible = false;
   }
 
-  // Mostra nome accordo se presente
+  // Mostra nome accordo se presente (sempre sopra il bordo superiore del manico)
   if (activeChordName) {
     chordBannerSprite.visible = true;
+    chordBannerSprite.position.set(0.14, (state.flipStringY ? -1 : 1) * 0.065, 0.045);
     chordBannerSprite.material.map = getSmallLabelTexture(activeChordName, "#4ade80");
   } else {
     chordBannerSprite.visible = false;
