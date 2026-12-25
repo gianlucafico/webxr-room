@@ -34,7 +34,7 @@ const state = {
   // Modalità tracking: "left" (ctrl SX sulla chitarra), "right" (ctrl DX), "fixed" (spazio fisso)
   anchorMode: "left",
   showGrid: false,
-  showFingerNumbers: true,
+  noteLabelMode: "string", // "string" (6..1 default), "finger" (D1..D4), "fret" (0..23)
 
   // Canzoni & playback
   songs: [...BUILTIN_SONGS],
@@ -1096,9 +1096,15 @@ function refreshPanelTexture() {
   const y6 = 582;
   drawRoundBtn(ctx, "recenter_panel", 30, y6, 210, 62, "📌 PANNELLO", false, "#0f4c81");
   drawRoundBtn(ctx, "flip_side", 252, y6, 200, 62, "🔄 INVERTI LATO", false, "#7c2d12");
-  drawRoundBtn(ctx, "toggle_fingers", 464, y6, 162, 62, state.showFingerNumbers ? "TASTO" : "DITO", true, "#334155", "#334155");
+  const lblModeText =
+    state.noteLabelMode === "string"
+      ? "CORDA 6-1"
+      : state.noteLabelMode === "finger"
+      ? "DITO 1-4"
+      : "TASTO";
+  drawRoundBtn(ctx, "toggle_fingers", 464, y6, 162, 62, lblModeText, true, "#334155", "#0f766e");
 
-  // Legenda colori 6 corde in basso a destra
+  // Legenda colori 6 corde (6 = Mi basso .. 1 = Mi cantino)
   let lx = 644;
   for (let s = 0; s < 6; s++) {
     ctx.fillStyle = STRING_COLORS[s];
@@ -1106,9 +1112,9 @@ function refreshPanelTexture() {
     ctx.arc(lx + 18, y6 + 31, 18, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 20px system-ui, sans-serif";
+    ctx.font = "bold 18px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(STRING_NAMES[s], lx + 18, y6 + 32);
+    ctx.fillText(`${6 - s}${STRING_NAMES[s]}`, lx + 18, y6 + 32);
     lx += 74;
   }
 
@@ -1225,7 +1231,11 @@ async function handleAction(id) {
     case "nudge_reset": state.fineOffset = { x: 0, y: 0, z: 0 }; applyNeckTransformToGroup(); saveCalibration(); break;
     case "recenter_panel": placePanelInFrontOfUser(); break;
     case "flip_side": flipFretboardSide(); break;
-    case "toggle_fingers": state.showFingerNumbers = !state.showFingerNumbers; break;
+    case "toggle_fingers": {
+      const modes = ["string", "finger", "fret"];
+      state.noteLabelMode = modes[(modes.indexOf(state.noteLabelMode) + 1) % modes.length];
+      break;
+    }
   }
   refreshPanelTexture();
   updateHtmlStatus();
@@ -1386,12 +1396,16 @@ function updateFallingNotes(dt, nowMs) {
     const frac = Math.max(0, Math.min(1, delta / LOOKAHEAD_BEATS));
     const zPos = 0.004 + frac * DROP_HEIGHT_M;
 
-    // Solo il numeretto pulito che scende fino al tasto (niente quadrati, code o linee ingombranti!)
-    const badgeText = state.showFingerNumbers
-      ? String(n.f)
-      : n.finger > 0
-      ? String(n.finger)
-      : "0";
+    // Solo il numeretto pulito che scende fino al tasto!
+    // Default = numero corda (6 = Mi basso grave .. 1 = Mi cantino acuto)
+    const badgeText =
+      state.noteLabelMode === "string"
+        ? String(6 - n.s)
+        : state.noteLabelMode === "finger"
+        ? n.finger > 0
+          ? String(n.finger)
+          : "0"
+        : String(n.f);
 
     p.badgeSprite.visible = true;
     p.badgeSprite.position.set(x, y, zPos);
